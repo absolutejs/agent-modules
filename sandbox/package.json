@@ -1,9 +1,9 @@
 {
   "name": "@absolutejs/agent-sandbox",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Deny-by-default capability grants and provider-neutral HTTP, filesystem, process, and credential-safe action adapters for AI agents.",
   "type": "module",
-  "license": "MIT",
+  "license": "BUSL-1.1",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/absolutejs/agent-modules.git",

@@ -1,9 +1,9 @@
 {
   "name": "@absolutejs/agent-memory",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Scoped durable provenance-aware memory with authorization, retention, erasure, encryption seams, and pluggable retrieval for AI agents.",
   "type": "module",
-  "license": "MIT",
+  "license": "BUSL-1.1",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/absolutejs/agent-modules.git",

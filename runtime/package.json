@@ -1,9 +1,9 @@
 {
   "name": "@absolutejs/agent-runtime",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "description": "Durable provider-neutral AI agent runs, steps, checkpoints, budgets, leases, timers, effects, and handoffs.",
   "type": "module",
-  "license": "MIT",
+  "license": "BUSL-1.1",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/absolutejs/agent-modules.git",
