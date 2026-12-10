@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/agent-control",
-  "version": "0.5.10",
+  "version": "0.6.0",
   "description": "Authenticated AI agent operator API, console, and bound plan-then-execute playground.",
   "type": "module",
   "license": "BUSL-1.1",
@@ -57,10 +57,10 @@
     "@types/bun": "^1.3.14",
     "prettier": "3.5.3",
     "typescript": "5.8.3",
-    "drizzle-orm": "1.0.0-rc.4"
+    "drizzle-orm": "1.0.0-rc.6"
   },
   "peerDependencies": {
     "@absolutejs/agency": ">=0.7.3 <0.8.0",
-    "drizzle-orm": ">=1.0.0-rc.4 <2"
+    "drizzle-orm": ">=1.0.0-rc.6 <2"
   }
 }

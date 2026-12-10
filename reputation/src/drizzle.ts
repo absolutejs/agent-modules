@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import {
   customType,
   index,
@@ -7,7 +7,7 @@ import {
   timestamp,
   type PgAsyncDatabase,
 } from "drizzle-orm/pg-core";
-import { createInsertSchema, createSelectSchema } from "drizzle-typebox";
+import { createInsertSchema, createSelectSchema } from "drizzle-orm/typebox";
 import type {
   AgentReputationStore,
   StoredAgentReputationEvidence,
@@ -24,6 +24,8 @@ const portableJsonb = customType<{
       : value) as StoredAgentReputationEvidence,
   toDriver: (value) => JSON.stringify(value),
 });
+const encodedJsonb = <Value>(value: Value) =>
+  sql<Value>`${JSON.stringify(value)}::text::jsonb`;
 
 export const agentReputationEvidence = pgTable(
   "agent_reputation_evidence",
@@ -31,16 +33,16 @@ export const agentReputationEvidence = pgTable(
     document: portableJsonb().notNull(),
     evidenceId: text("evidence_id").primaryKey(),
     expiresAt: timestamp("expires_at", {
-      mode: "string",
+      mode: "date",
       withTimezone: true,
     }),
     issuedAt: timestamp("issued_at", {
-      mode: "string",
+      mode: "date",
       withTimezone: true,
     }).notNull(),
     issuer: text().notNull(),
     revokedAt: timestamp("revoked_at", {
-      mode: "string",
+      mode: "date",
       withTimezone: true,
     }),
     scope: text().notNull(),
@@ -68,11 +70,12 @@ export const AgentReputationEvidenceSelectSchema = createSelectSchema(
 
 type AnyPgDatabase = PgAsyncDatabase<any, any>;
 
+const optionalDate = (value: string | undefined) =>
+  value === undefined ? undefined : new Date(value);
+
 const fromRow = (row: typeof agentReputationEvidence.$inferSelect) => ({
   ...row.document,
-  ...(row.revokedAt
-    ? { revokedAt: new Date(row.revokedAt).toISOString() }
-    : {}),
+  ...(row.revokedAt ? { revokedAt: row.revokedAt.toISOString() } : {}),
 });
 
 export const createDrizzleAgentReputationStore = <
@@ -104,12 +107,12 @@ export const createDrizzleAgentReputationStore = <
     ).map(fromRow),
   put: async (evidence) => {
     await options.db.insert(agentReputationEvidence).values({
-      document: evidence,
+      document: encodedJsonb(evidence),
       evidenceId: evidence.evidenceId,
-      expiresAt: evidence.expiresAt,
-      issuedAt: evidence.issuedAt,
+      expiresAt: optionalDate(evidence.expiresAt),
+      issuedAt: new Date(evidence.issuedAt),
       issuer: evidence.issuer,
-      revokedAt: evidence.revokedAt,
+      revokedAt: optionalDate(evidence.revokedAt),
       scope: evidence.scope,
       subject: evidence.subject,
     });
@@ -118,7 +121,7 @@ export const createDrizzleAgentReputationStore = <
     (
       await options.db
         .update(agentReputationEvidence)
-        .set({ revokedAt })
+        .set({ revokedAt: new Date(revokedAt) })
         .where(
           and(
             eq(agentReputationEvidence.evidenceId, evidenceId),

@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/agent-runtime",
-  "version": "0.2.9",
+  "version": "0.3.0",
   "description": "Durable provider-neutral AI agent runs, steps, checkpoints, budgets, leases, timers, effects, and handoffs.",
   "type": "module",
   "license": "BUSL-1.1",
@@ -56,9 +56,9 @@
     "@types/bun": "^1.3.14",
     "prettier": "3.5.3",
     "typescript": "5.8.3",
-    "drizzle-orm": "1.0.0-rc.4"
+    "drizzle-orm": "1.0.0-rc.6"
   },
   "peerDependencies": {
-    "drizzle-orm": ">=1.0.0-rc.4 <2"
+    "drizzle-orm": ">=1.0.0-rc.6 <2"
   }
 }

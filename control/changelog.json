@@ -6,6 +6,31 @@
 			"changes": [
 				{
 					"kind": "fixed",
+					"summary": "Rebuilt on drizzle-orm 1.0.0-rc.6 so the operations table carries rc.6's table config (isAlias) and is assignable to PgTable in rc.6 consumers",
+					"symbols": [
+						"agentControlDrizzleSchema"
+					]
+				},
+				{
+					"kind": "breaking",
+					"migration": {
+						"instruction": "Upgrade drizzle-orm (and drizzle-kit) to 1.0.0-rc.6 alongside this release.",
+						"manual": true
+					},
+					"summary": "Requires drizzle-orm 1.0.0-rc.6: the exported drizzle table and operation store are typed against rc.6 (peer floor moves from rc.4 to rc.6)",
+					"symbols": [
+						"agentControlDrizzleSchema",
+						"createDrizzleOperationStore"
+					]
+				}
+			],
+			"date": "2026-12-10",
+			"version": "0.6.0"
+		},
+		{
+			"changes": [
+				{
+					"kind": "fixed",
 					"summary": "Builds its manifest with typebox 1.x, which @absolutejs/manifest 0.10 requires; with @sinclair/typebox, setting defaults were skipped",
 					"symbols": [
 						"manifest"

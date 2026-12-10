@@ -1,5 +1,8 @@
 import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, test } from "bun:test";
+import { SQL } from "bun";
+import { sql } from "drizzle-orm";
+import { drizzle as bunSqlDrizzle } from "drizzle-orm/bun-sql";
 import { drizzle } from "drizzle-orm/pglite";
 import { createDrizzleAgentReputationStore } from "../src/drizzle";
 
@@ -50,4 +53,64 @@ describe("Drizzle agent reputation store", () => {
     });
     await client.close();
   });
+});
+
+const databaseUrl = process.env.DATABASE_URL;
+
+describe("Drizzle agent reputation store on bun-sql", () => {
+  test.skipIf(!databaseUrl)(
+    "stores the document as a jsonb object and reads timestamptz columns",
+    async () => {
+      const client = new SQL(databaseUrl!);
+      const db = bunSqlDrizzle({ client });
+      const rollback = new Error("expected rollback");
+      try {
+        await db.transaction(async (transaction) => {
+          await transaction.execute(sql`
+            CREATE TEMP TABLE agent_reputation_evidence (
+              document jsonb NOT NULL,
+              evidence_id text PRIMARY KEY,
+              expires_at timestamptz,
+              issued_at timestamptz NOT NULL,
+              issuer text NOT NULL,
+              revoked_at timestamptz,
+              scope text NOT NULL,
+              subject text NOT NULL
+            ) ON COMMIT DROP
+          `);
+          const store = createDrizzleAgentReputationStore({ db: transaction });
+          const evidence = {
+            confidence: 0.9,
+            evidenceId: "evidence-bun-sql",
+            expiresAt: "2027-01-01T00:00:00.000Z",
+            issuedAt: "2026-07-23T00:00:00.000Z",
+            issuer: "did:web:certifier.example",
+            kind: "conformance",
+            recordedAt: "2026-07-23T00:01:00.000Z",
+            scope: "website-builder",
+            subject: "agent:builder-1",
+            value: 0.8,
+            verified: true,
+          };
+          await store.put(evidence);
+          const [shape] = await transaction.execute<{ kind: string }>(
+            sql`select jsonb_typeof(document) as kind from agent_reputation_evidence where evidence_id = ${evidence.evidenceId}`,
+            "objects",
+          );
+          expect(shape?.kind).toBe("object");
+          expect(await store.get(evidence.evidenceId)).toEqual(evidence);
+          const revokedAt = "2026-07-23T00:02:00.000Z";
+          expect(await store.revoke(evidence.evidenceId, revokedAt)).toBe(true);
+          expect(await store.list(evidence.subject, evidence.scope)).toEqual([
+            { ...evidence, revokedAt },
+          ]);
+          throw rollback;
+        });
+      } catch (error) {
+        if (error !== rollback) throw error;
+      } finally {
+        await client.close();
+      }
+    },
+  );
 });

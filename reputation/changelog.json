@@ -1,0 +1,68 @@
+{
+	"contract": 1,
+	"name": "@absolutejs/agent-reputation",
+	"releases": [
+		{
+			"changes": [
+				{
+					"kind": "breaking",
+					"migration": {
+						"instruction": "Validate these schemas with typebox 1.x (import { Value } from 'typebox/value'); @sinclair/typebox 0.34 Value/TypeCompiler do not recognise them.",
+						"manual": true
+					},
+					"summary": "AgentReputationEvidenceInsertSchema and AgentReputationEvidenceSelectSchema are now typebox 1.x schemas built by drizzle-orm/typebox instead of @sinclair/typebox 0.34 schemas from drizzle-typebox; drizzle-typebox and @sinclair/typebox are no longer dependencies",
+					"symbols": [
+						"AgentReputationEvidenceInsertSchema",
+						"AgentReputationEvidenceSelectSchema"
+					]
+				},
+				{
+					"kind": "fixed",
+					"summary": "Rebuilt on drizzle-orm 1.0.0-rc.6 so agentReputationEvidence carries rc.6's table config (isAlias) and is assignable to PgTable in rc.6 consumers",
+					"symbols": [
+						"agentReputationEvidence",
+						"agentReputationDrizzleSchema"
+					]
+				},
+				{
+					"kind": "breaking",
+					"migration": {
+						"instruction": "Upgrade drizzle-orm (and drizzle-kit) to 1.0.0-rc.6 alongside this release.",
+						"manual": true
+					},
+					"summary": "Requires drizzle-orm 1.0.0-rc.6: the exported drizzle table, schemas and store are typed against rc.6 (peer floor moves from rc.4 to rc.6)",
+					"symbols": [
+						"agentReputationEvidence",
+						"agentReputationDrizzleSchema",
+						"AgentReputationEvidenceInsertSchema",
+						"AgentReputationEvidenceSelectSchema",
+						"createDrizzleAgentReputationStore"
+					]
+				},
+				{
+					"kind": "fixed",
+					"summary": "The drizzle store writes the evidence document as a jsonb object; through bun-sql the column's JSON.stringify-ing driver mapping stored it as a jsonb string",
+					"symbols": [
+						"createDrizzleAgentReputationStore"
+					]
+				},
+				{
+					"kind": "breaking",
+					"migration": {
+						"instruction": "Pass and expect Date values for issuedAt, expiresAt and revokedAt when reading or writing agentReputationEvidence directly with drizzle; createDrizzleAgentReputationStore callers need no change.",
+						"manual": true
+					},
+					"summary": "The issuedAt, expiresAt and revokedAt columns of agentReputationEvidence are timestamptz in Date mode instead of string mode: drizzle-orm 1.0.0-rc.6 removed cast codecs, so with bun-sql a string-mode timestamptz column throws on every read. The SQL column types are unchanged; the store API still takes and returns ISO strings",
+					"symbols": [
+						"agentReputationEvidence",
+						"agentReputationDrizzleSchema",
+						"AgentReputationEvidenceInsertSchema",
+						"AgentReputationEvidenceSelectSchema"
+					]
+				}
+			],
+			"date": "2026-12-10",
+			"version": "0.4.0"
+		}
+	]
+}

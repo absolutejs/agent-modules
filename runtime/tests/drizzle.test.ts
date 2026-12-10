@@ -46,10 +46,9 @@ test.skipIf(!databaseUrl)(
           version: 1,
         };
         await store.createRun(run);
-        const [shape] = await transaction.execute(
-          expression<{
-            kind: string;
-          }>`select jsonb_typeof(document) as kind from agent_runtime.runs where id = ${run.id}`,
+        const [shape] = await transaction.execute<{ kind: string }>(
+          expression`select jsonb_typeof(document) as kind from agent_runtime.runs where id = ${run.id}`,
+          "objects",
         );
         expect(shape?.kind).toBe("object");
         expect(
