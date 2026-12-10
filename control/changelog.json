@@ -5,6 +5,23 @@
 		{
 			"changes": [
 				{
+					"kind": "breaking",
+					"migration": {
+						"instruction": "Upgrade @absolutejs/agency to 0.8.0 alongside this release.",
+						"manual": true
+					},
+					"summary": "Requires @absolutejs/agency 0.8.0: the peer range moves from >=0.7.3 <0.8.0 to >=0.8.0 <0.9.0, so an app on agency 0.8.0 (drizzle-orm 1.0.0-rc.6) installs one copy",
+					"symbols": [
+						"createAgentControlHandler"
+					]
+				}
+			],
+			"date": "2026-12-10",
+			"version": "0.7.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "fixed",
 					"summary": "Rebuilt on drizzle-orm 1.0.0-rc.6 so the operations table carries rc.6's table config (isAlias) and is assignable to PgTable in rc.6 consumers",
 					"symbols": [
