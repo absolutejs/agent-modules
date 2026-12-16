@@ -24,7 +24,7 @@
     },
     "control": {
       "name": "@absolutejs/agent-control",
-      "version": "0.6.0",
+      "version": "0.7.0",
       "dependencies": {
         "@absolutejs/manifest": "^0.10.0",
         "typebox": "^1.4.8",
@@ -94,7 +94,7 @@
     },
     "reputation": {
       "name": "@absolutejs/agent-reputation",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "dependencies": {
         "@absolutejs/manifest": "^0.10.0",
         "typebox": "^1.3.16",

@@ -1,3 +1,4 @@
+import { schemaIdentifier } from "./schemaIdentifier";
 import { defineImplementation, defineManifest } from "@absolutejs/manifest";
 import { Type } from "typebox";
 
@@ -88,7 +89,7 @@ export const manifest = defineManifest<Record<string, never>>()({
         peers: [
           {
             name: "drizzle-orm",
-            range: ">=1.0.0-rc.4 <2",
+            range: ">=1.0.0-rc.6 <2",
             reason: "Typed Postgres reputation evidence persistence",
           },
         ],
@@ -110,6 +111,42 @@ export const manifest = defineManifest<Record<string, never>>()({
         ],
       },
     }),
+    defineImplementation<
+      Parameters<
+        typeof import("./postgres").createPostgresAgentReputationStore
+      >[0]
+    >()({
+      contract: "agent-reputation/store",
+      factory: "createPostgresAgentReputationStore",
+      from: "@absolutejs/agent-reputation",
+      title: "PostgreSQL query client",
+      requires: {
+        services: [
+          {
+            id: "postgres",
+            description: "Scoped evidence in the direct PostgreSQL schema",
+          },
+        ],
+      },
+      settings: Type.Object({
+        schema: Type.Optional(
+          Type.String({
+            pattern: schemaIdentifier.source,
+            default: "agent_reputation",
+            description: "Schema created by agentReputationPostgresSchemaSql",
+          }),
+        ),
+      }),
+      wiring: {
+        code: "createPostgresAgentReputationStore({ client, ...${settings} })",
+        imports: [
+          {
+            from: "@absolutejs/agent-reputation",
+            names: ["createPostgresAgentReputationStore"],
+          },
+        ],
+      },
+    }),
   ],
   settings: Type.Object({}),
   slots: {
@@ -121,6 +158,7 @@ export const manifest = defineManifest<Record<string, never>>()({
       known: [
         "@absolutejs/agent-reputation#createMemoryAgentReputationStore",
         "@absolutejs/agent-reputation#drizzle",
+        "@absolutejs/agent-reputation#createPostgresAgentReputationStore",
       ],
       required: true,
     },

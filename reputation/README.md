@@ -30,7 +30,7 @@ const assessment = await reputation.assess(
 ```
 
 Include `agentReputationDrizzleSchema` in the host's normal Drizzle migrations.
-The package-owned RC4 store works with Postgres providers including Neon,
+The package-owned Drizzle store works with Postgres providers including Neon,
 generates insert/select TypeBoxes, and uses a Bun-portable JSONB codec. The
 structural SQL adapter remains available for compatibility.
 
@@ -54,3 +54,19 @@ Standards:
 ## License
 
 MIT
+
+## Check persistence
+
+Run `absolute doctor --agent-reputation --production` or
+`bunx @absolutejs/doctor --agent-reputation --production` with Doctor 0.16.
+Review calls to the memory store before deploying. Its contents disappear
+on restart and are local to each process. For Drizzle, supply a PostgreSQL
+database as `db` and include `agentReputationDrizzleSchema` in your migrations.
+Doctor checks the peer version and arguments without opening the database.
+
+The direct PostgreSQL alternative is
+`createPostgresAgentReputationStore({ client, schema })`. Supply a client
+with a query method. Apply `agentReputationPostgresSchemaSql(schema)`
+through your normal migrations. The schema defaults to `agent_reputation`.
+The direct and Drizzle adapters use different tables. Switching adapters
+does not move evidence. Review any use of `allowUnverified: true` before deployment.

@@ -5,6 +5,16 @@
 		{
 			"changes": [
 				{
+					"kind": "changed",
+					"summary": "Expose the direct PostgreSQL store, align Drizzle requirements and declare Doctor persistence checks."
+				}
+			],
+			"date": "2026-12-16",
+			"version": "0.4.1"
+		},
+		{
+			"changes": [
+				{
 					"kind": "breaking",
 					"migration": {
 						"instruction": "Validate these schemas with typebox 1.x (import { Value } from 'typebox/value'); @sinclair/typebox 0.34 Value/TypeCompiler do not recognise them.",

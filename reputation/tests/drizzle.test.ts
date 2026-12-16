@@ -114,3 +114,44 @@ describe("Drizzle agent reputation store on bun-sql", () => {
     },
   );
 });
+
+test("direct PostgreSQL recipe persists evidence and exposes revocation without Drizzle", async () => {
+  const {
+    agentReputationPostgresSchemaSql,
+    createPostgresAgentReputationStore,
+  } = await import("../src/postgres");
+  const { manifest } = await import("../src/manifest");
+  const impl = manifest.implements?.find(
+    (i) => i.factory === "createPostgresAgentReputationStore",
+  );
+  expect(impl?.from).toBe("@absolutejs/agent-reputation");
+  const client = new PGlite();
+  try {
+    const schema = "ledger_test";
+    await client.exec(agentReputationPostgresSchemaSql(schema));
+    const store = createPostgresAgentReputationStore({ client, schema });
+    const evidence = {
+      confidence: 0.9,
+      evidenceId: "sample",
+      issuedAt: "2026-07-23T00:00:00.000Z",
+      issuer: "did:web:issuer.example",
+      kind: "conformance",
+      recordedAt: "2026-07-23T00:01:00.000Z",
+      scope: "build",
+      subject: "agent:sample",
+      value: 0.8,
+      verified: true,
+    };
+    await store.put(evidence);
+    expect(await store.get(evidence.evidenceId)).toEqual(evidence);
+    expect(await store.list(evidence.subject, "other")).toEqual([]);
+    expect(
+      await store.revoke(evidence.evidenceId, "2026-07-23T00:02:00.000Z"),
+    ).toBe(true);
+    expect(
+      (await store.list(evidence.subject, evidence.scope))[0]?.revokedAt,
+    ).toBeTruthy();
+  } finally {
+    await client.close();
+  }
+}, 15000);

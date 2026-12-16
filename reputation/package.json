@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/agent-reputation",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Evidence-based scoped AI agent reputation with W3C Verifiable Credentials 2.0 adapters.",
   "type": "module",
   "license": "BUSL-1.1",
@@ -42,7 +42,51 @@
     "dist"
   ],
   "absolutejs": {
-    "manifestContract": 2
+    "manifestContract": 2,
+    "doctorWiring": {
+      "contract": 1,
+      "self": [
+        {
+          "path": ".",
+          "name": "createMemoryAgentReputationStore",
+          "slot": "store",
+          "ephemeral": true
+        },
+        {
+          "path": "./drizzle",
+          "name": "createDrizzleAgentReputationStore",
+          "slot": "store",
+          "clients": [
+            "db"
+          ],
+          "migrationExport": "agentReputationDrizzleSchema"
+        },
+        {
+          "path": ".",
+          "name": "createPostgresAgentReputationStore",
+          "slot": "store",
+          "clients": [
+            "client"
+          ],
+          "migrationExport": "agentReputationPostgresSchemaSql"
+        }
+      ],
+      "calls": {
+        ".": [
+          "createAgentReputation"
+        ]
+      },
+      "inputs": {
+        "createAgentReputation": {
+          "store": "store"
+        }
+      },
+      "productionFlags": {
+        "createAgentReputation": [
+          "allowUnverified"
+        ]
+      }
+    }
   },
   "scripts": {
     "format": "prettier --write \"./**/*.{ts,json,md,yml}\"",

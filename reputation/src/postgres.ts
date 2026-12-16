@@ -1,3 +1,4 @@
+import { schemaIdentifier } from "./schemaIdentifier";
 import type {
   AgentReputationStore,
   StoredAgentReputationEvidence,
@@ -11,7 +12,7 @@ export type AgentReputationSqlClient = {
 };
 
 const identifier = (value: string) => {
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(value))
+  if (!schemaIdentifier.test(value))
     throw new Error("Invalid PostgreSQL schema");
   return `"${value}"`;
 };
