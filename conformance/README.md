@@ -98,3 +98,9 @@ is what makes a pass mean something.
 ## License
 
 MIT
+
+## Doctor and certification changes in 0.16
+
+Run the suites against an isolated implementation with synthetic data. Pass the fresh reports to `inspectAgentConformance(reports)` and write the JSON to a private file. Use `inspectAgentConformance(reports, "execution-adapter")` for all five suites required by Execution. Then run `absolute doctor --agent-conformance --evidence suites.json` within one minute. A selected-suite report covers only the suites supplied. Doctor never runs a harness or verifies a certificate signature.
+
+Certification and assertions now reject empty, incomplete, repeated, unknown or inconsistent reports. Regenerate partial certificates by running every scenario in the required suites. The catalog includes the registry reconciliation setup case that was already exercised by its runner. Use `conformanceSuites` for catalog membership and `executionAdapterSuites` for the activation profile. Always verify the signer, subject, descriptor, freshness and retained evidence independently.

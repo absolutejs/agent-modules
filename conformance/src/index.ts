@@ -1018,20 +1018,35 @@ const stable = (value: unknown): string =>
         )
       : item,
   );
+export const agentCertificationDigest = async ({
+  subject,
+  profile,
+  issuedAt,
+  passed,
+  reports,
+}: Pick<AgentCertification, "subject" | "issuedAt" | "passed" | "reports"> & {
+  profile: string;
+}) => {
+  const base = { subject, profile, issuedAt, passed, reports };
+  const digest = `sha256:${Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(stable(base)))).toString("hex")}`;
+  return digest;
+};
 export const createAgentCertification = async (input: {
   subject: AgentCertification["subject"];
   reports: readonly ConformanceReport[];
   issuedAt?: string;
   sign?: (digest: string) => unknown | Promise<unknown>;
 }): Promise<AgentCertification> => {
+  const reports = structuredClone(input.reports);
+  checkedResults(reports);
   const base = {
-    subject: input.subject,
+    subject: { ...input.subject },
     profile: "absolutejs-agent-first-1" as const,
     issuedAt: input.issuedAt ?? new Date().toISOString(),
-    passed: input.reports.every(({ failed }) => failed === 0),
-    reports: input.reports,
+    passed: reports.every(({ failed }) => failed === 0),
+    reports,
   };
-  const digest = `sha256:${Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(stable(base)))).toString("hex")}`;
+  const digest = await agentCertificationDigest(base);
   return {
     ...base,
     digest,
@@ -1040,11 +1055,12 @@ export const createAgentCertification = async (input: {
 };
 
 export const assertConformance = (result: ConformanceReport) => {
+  checkedResults([result]);
   if (result.failed > 0) throw new ConformanceError(result);
   return result;
 };
 
-export const conformanceCatalog = [
+export const conformanceCatalog = Object.freeze([
   "action/single-use-lease",
   "action/failed-execution-consumes-lease",
   "action/denial-cannot-lease",
@@ -1073,6 +1089,7 @@ export const conformanceCatalog = [
   "adapter-registry/stale-certification",
   "adapter-registry/effect-scope",
   "adapter-registry/evidence-revocation",
+  "adapter-registry/reconciliation-setup",
 
   "adapter-installations/default-off",
   "adapter-installations/tenant-fence",
@@ -1138,4 +1155,122 @@ export const conformanceCatalog = [
   "webmcp/metadata-poisoning",
   "webmcp/cross-origin",
   "webmcp/abort-lifecycle",
-] as const;
+] as const);
+// Contract 1 uses the catalog order within each suite for compact Doctor snapshots.
+const suitePrefixes = {
+  "agent-capability": "capability",
+  "agent-action": "action",
+  "agent-task": "task",
+  "agent-egress": "egress",
+  "agent-execution": "execution",
+  "agent-durable-execution-boundary": "execution-boundary",
+  "agent-effect-adapter-registry": "adapter-registry",
+  "agent-effect-adapter-installations": "adapter-installations",
+  "agent-effect-adapter-execution": "adapter-execution",
+  "agent-effect-recovery": "effect-recovery",
+  "agent-effect-evidence": "effect-evidence",
+  "agent-effect-reconciliation-runtime": "effect-reconciliation",
+  "agent-control": "control",
+  "agent-discovery": "discovery",
+  "agent-runtime": "runtime",
+  "agent-trust": "trust",
+  "agent-memory": "memory",
+  "agent-inbox": "inbox",
+  "a2a-1.0": "a2a",
+  "mcp-2025-11-25": "mcp",
+  "arazzo-1.1": "arazzo",
+  "webmcp-2026-07-draft": "webmcp",
+} as const;
+
+export const conformanceSuites: Readonly<Record<string, readonly string[]>> =
+  Object.freeze(
+    Object.fromEntries(
+      Object.entries(suitePrefixes).map(([suite, prefix]) => [
+        suite,
+        Object.freeze(
+          conformanceCatalog.filter((name) => name.startsWith(prefix + "/")),
+        ),
+      ]),
+    ),
+  );
+
+export const executionAdapterSuites = Object.freeze([
+  "agent-durable-execution-boundary",
+  "agent-effect-adapter-registry",
+  "agent-effect-adapter-installations",
+  "agent-effect-adapter-execution",
+  "agent-effect-reconciliation-runtime",
+] as const);
+
+function checkedResults(reports: readonly ConformanceReport[]) {
+  if (
+    !Array.isArray(reports) ||
+    !reports.length ||
+    reports.length > Object.keys(conformanceSuites).length
+  )
+    throw new Error("Expected a nonempty set of conformance suites");
+  const checked = new Map<string, boolean[]>();
+  for (const row of reports) {
+    if (
+      !row ||
+      typeof row.suite !== "string" ||
+      !Object.hasOwn(conformanceSuites, row.suite) ||
+      checked.has(row.suite)
+    )
+      throw new Error("Unknown or duplicate conformance suite");
+    const names = conformanceSuites[row.suite]!;
+    if (!Array.isArray(row.results) || row.results.length !== names.length)
+      throw new Error("Incomplete conformance suite: " + row.suite);
+    const cases = new Map<string, boolean>();
+    for (const item of row.results) {
+      if (
+        !item ||
+        !names.includes(item.name) ||
+        cases.has(item.name) ||
+        typeof item.passed !== "boolean" ||
+        (item.error !== undefined &&
+          (item.passed || typeof item.error !== "string"))
+      )
+        throw new Error("Invalid conformance scenario in " + row.suite);
+      cases.set(item.name, item.passed);
+    }
+    const states = names.map((name) => cases.get(name)!);
+    const passed = states.filter(Boolean).length;
+    if (row.passed !== passed || row.failed !== states.length - passed)
+      throw new Error("Inconsistent conformance totals in " + row.suite);
+    checked.set(row.suite, states);
+  }
+  return checked;
+}
+
+/** Use at every adapter activation and authorization, independently of proof verification. */
+export function passesExecutionAdapterConformance(
+  reports: readonly ConformanceReport[],
+): boolean {
+  try {
+    const checked = checkedResults(reports);
+    return (
+      executionAdapterSuites.every((name) => checked.has(name)) &&
+      [...checked.values()].every((states) => states.every(Boolean))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Project fresh suite results without serializing raw errors, identities or proofs. */
+export function inspectAgentConformance(
+  reports: readonly ConformanceReport[],
+  profile: "selected" | "execution-adapter" = "selected",
+) {
+  if (profile !== "selected" && profile !== "execution-adapter")
+    throw new Error("Unknown conformance profile");
+  return {
+    contract: 1,
+    kind: "agent-conformance",
+    package: "@absolutejs/agent-conformance",
+    profile,
+    observedAt: Date.now(),
+    suites: Object.fromEntries(checkedResults(reports)),
+  } as const;
+}

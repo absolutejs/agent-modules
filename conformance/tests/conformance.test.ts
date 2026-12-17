@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
+  agentCertificationDigest,
   createAgentCertification,
+  conformanceCatalog,
+  conformanceSuites,
+  executionAdapterSuites,
+  passesExecutionAdapterConformance,
+  inspectAgentConformance,
   assertConformance,
   runA2aConformance,
   runArazzoConformance,
@@ -234,6 +240,9 @@ describe("agent conformance runners", () => {
       sign: (digest) => ({ digest, kid: "release-key" }),
     });
     expect(certificate.passed).toBe(true);
+    expect(await agentCertificationDigest(certificate)).toBe(
+      certificate.digest,
+    );
     expect(certificate.digest).toStartWith("sha256:");
     expect(certificate.proof).toEqual({
       digest: certificate.digest,
@@ -291,4 +300,91 @@ describe("agent conformance runners", () => {
       "webmcp/default-deny",
     );
   });
+});
+
+test("each catalog case belongs to one suite and all five activation suites are complete", () => {
+  const all = Object.values(conformanceSuites).flat();
+  expect(all.sort()).toEqual([...conformanceCatalog].sort());
+  expect(new Set(all).size).toBe(93);
+  const reports = executionAdapterSuites.map((suite) => {
+    const results = conformanceSuites[suite]!.map((name) => ({
+      name,
+      passed: true,
+    })).reverse();
+    return { suite, passed: results.length, failed: 0, results };
+  });
+  expect(reports.flatMap((r) => r.results)).toHaveLength(31);
+  expect(passesExecutionAdapterConformance(reports)).toBe(true);
+  for (const group of reports) {
+    expect(
+      passesExecutionAdapterConformance(reports.filter((x) => x !== group)),
+    ).toBe(false);
+    for (const result of group.results) {
+      const rest = reports.filter((x) => x !== group);
+      const results = group.results.filter((x) => x !== result);
+      expect(
+        passesExecutionAdapterConformance([
+          ...rest,
+          { ...group, results, passed: results.length },
+        ]),
+      ).toBe(false);
+      expect(
+        passesExecutionAdapterConformance([
+          ...rest,
+          {
+            ...group,
+            results: [...results, { ...result, passed: false }],
+            passed: results.length,
+            failed: 1,
+          },
+        ]),
+      ).toBe(false);
+    }
+  }
+  const first = reports[0]!;
+  for (const altered of [
+    [],
+    [...reports, first],
+    [...reports, { ...first, suite: "__proto__" }],
+    [
+      { ...first, results: first.results.map(() => first.results[0]!) },
+      ...reports.slice(1),
+    ],
+    [{ ...first, passed: 0 }, ...reports.slice(1)],
+  ]) {
+    expect(passesExecutionAdapterConformance(altered)).toBe(false);
+    expect(() => inspectAgentConformance(altered)).toThrow();
+  }
+});
+test("certification fails closed before signing and evidence omits raw errors", async () => {
+  const report = await runTaskConformance(() => ({
+    create: async () => {
+      throw Error("PRIVATE_MARKER");
+    },
+    cancel: async () => true,
+    get: async () => true,
+  }));
+  expect(JSON.stringify(inspectAgentConformance([report]))).not.toContain(
+    "PRIVATE_MARKER",
+  );
+  expect(inspectAgentConformance([report]).suites["agent-task"]).toEqual([
+    false,
+  ]);
+  let called = false;
+  for (const reports of [
+    [],
+    [{ ...report, failed: 0 }],
+    [{ ...report, results: [], passed: 0, failed: 0 }],
+  ]) {
+    await expect(
+      createAgentCertification({
+        reports,
+        subject: { name: "demo", version: "1" },
+        sign: () => {
+          called = true;
+        },
+      }),
+    ).rejects.toThrow();
+  }
+  expect(called).toBe(false);
 });
