@@ -7,6 +7,12 @@ import type {
   AgentSchedule,
   AgentScheduleInput,
 } from "./types";
+import {
+  recordAgentInboxCall,
+  recordAgentInboxProblem,
+  recordAgentInboxSuccess,
+  watchAgentInboxCalls,
+} from "./healthLog";
 const identity: AgentInboxCodec = {
   encode: async (value) => structuredClone(value),
   decode: async (value) => structuredClone(value),
@@ -50,6 +56,31 @@ export class AgentInboxVerificationError extends Error {
     this.name = "AgentInboxVerificationError";
   }
 }
+/* Recorded for `@absolutejs/agent-inbox/health`: each store wrapped once,
+ * however many inboxes share it. */
+const watchedStores = new WeakMap<AgentInboxStore, AgentInboxStore>();
+const watchedStore = (store: AgentInboxStore) => {
+  const known = watchedStores.get(store);
+  if (known) return known;
+  const watched = watchAgentInboxCalls("store", store, { prefix: "store." });
+  watchedStores.set(store, watched);
+  return watched;
+};
+/* A payload that won't encode or decode is the codec's key, not the store. */
+const coded = async <Result>(
+  key: "decode" | "encode",
+  work: () => Promise<Result> | Result,
+) => {
+  try {
+    const result = await work();
+    recordAgentInboxSuccess("codec", key);
+    return result;
+  } catch (error) {
+    recordAgentInboxProblem("codec", key, "key");
+    throw error;
+  }
+};
+
 export const createAgentInbox = ({
   store,
   verifiers,
@@ -70,43 +101,45 @@ export const createAgentInbox = ({
     validateDelivery(value);
     if (value.kinds.length === 0)
       throw new Error("Agent inbox subscription requires at least one kind");
-    return store.saveSubscription(value);
+    return watchedStore(store).saveSubscription(value);
   },
   listSubscriptions: (tenantId?: string, limit = 100) =>
-    store.listSubscriptionInventory({ tenantId, limit }),
+    watchedStore(store).listSubscriptionInventory({ tenantId, limit }),
   setSubscriptionEnabled: (input: {
     id: string;
     tenantId: string;
     enabled: boolean;
-  }) => store.setSubscriptionEnabled(input),
+  }) => watchedStore(store).setSubscriptionEnabled(input),
   schedule: async (value: AgentScheduleInput) => {
     validateTarget(value.target);
     validateDelivery(value);
     if (!Number.isSafeInteger(value.intervalMs) || value.intervalMs < 1000)
       throw new Error("Schedule interval must be at least one second");
     const { payload, ...schedule } = value;
-    return store.saveSchedule({
+    return watchedStore(store).saveSchedule({
       ...schedule,
-      encodedPayload: await codec.encode(payload, {
-        tenantId: value.target.tenantId,
-        messageId: `schedule:${value.id}`,
-      }),
+      encodedPayload: await coded("encode", () =>
+        codec.encode(payload, {
+          tenantId: value.target.tenantId,
+          messageId: `schedule:${value.id}`,
+        }),
+      ),
     });
   },
   listSchedules: (tenantId?: string, limit = 100) =>
-    store.listSchedules({ tenantId, limit }),
+    watchedStore(store).listSchedules({ tenantId, limit }),
   setScheduleEnabled: (input: {
     id: string;
     tenantId: string;
     enabled: boolean;
-  }) => store.setScheduleEnabled(input),
+  }) => watchedStore(store).setScheduleEnabled(input),
   listMessages: (
     tenantId?: string,
     status?: AgentInboxMessage["status"],
     limit = 100,
-  ) => store.listMessages({ tenantId, status, limit }),
+  ) => watchedStore(store).listMessages({ tenantId, status, limit }),
   cancelMessage: (input: { id: string; tenantId: string }) =>
-    store.cancelMessage({
+    watchedStore(store).cancelMessage({
       ...input,
       now: new Date(now()).toISOString(),
     }),
@@ -127,22 +160,26 @@ export const createAgentInbox = ({
       throw new Error("Agent inbox event body is too large");
     const verifier = verifiers[source];
     if (!verifier) throw new Error("No verifier for agent inbox source");
-    const checked = await verifier.verify({
-      source,
-      eventId,
-      kind,
-      body,
-      headers,
-    });
+    /* A verifier that throws failed; one that finds the event forged decided. */
+    const checked = await recordAgentInboxCall("verifiers", source, () =>
+      verifier.verify({
+        source,
+        eventId,
+        kind,
+        body,
+        headers,
+      }),
+    );
     if (!checked.valid || !checked.tenantId)
       throw new AgentInboxVerificationError(
         "Agent inbox event verification failed",
       );
-    const subscriptions = await store.listSubscriptions({
+    const subscriptions = await watchedStore(store).listSubscriptions({
       tenantId: checked.tenantId,
       source,
       kind,
     });
+    const { tenantId } = checked;
     const timestamp = new Date(now()).toISOString();
     const output: AgentInboxMessage[] = [];
     for (const subscription of subscriptions) {
@@ -154,10 +191,9 @@ export const createAgentInbox = ({
         source,
         sourceEventId: eventId,
         kind,
-        encodedPayload: await codec.encode(checked.payload, {
-          tenantId: checked.tenantId,
-          messageId,
-        }),
+        encodedPayload: await coded("encode", () =>
+          codec.encode(checked.payload, { tenantId, messageId }),
+        ),
         provenance: {
           verifiedBy: verifier.id,
           verifiedAt: timestamp,
@@ -171,34 +207,40 @@ export const createAgentInbox = ({
         createdAt: timestamp,
         updatedAt: timestamp,
       };
-      output.push(await store.enqueue(message));
+      output.push(await watchedStore(store).enqueue(message));
     }
     return output;
   },
   tickSchedule: async () => {
     const timestamp = new Date(now()).toISOString();
-    const schedule = await store.claimDueSchedule({ now: timestamp });
+    const schedule = await watchedStore(store).claimDueSchedule({
+      now: timestamp,
+    });
     if (!schedule) return undefined;
     const occurrence = schedule.nextAt;
     const nextAt = new Date(
       Date.parse(occurrence) + schedule.intervalMs,
     ).toISOString();
     const messageId = id();
-    const payload = await codec.decode(schedule.encodedPayload, {
-      tenantId: schedule.target.tenantId,
-      messageId: `schedule:${schedule.id}`,
-    });
-    const message = await store.enqueue({
+    const payload = await coded("decode", () =>
+      codec.decode(schedule.encodedPayload, {
+        tenantId: schedule.target.tenantId,
+        messageId: `schedule:${schedule.id}`,
+      }),
+    );
+    const message = await watchedStore(store).enqueue({
       id: messageId,
       subscriptionId: `schedule:${schedule.id}`,
       target: schedule.target,
       source: schedule.source,
       sourceEventId: `${schedule.id}:${occurrence}`,
       kind: schedule.kind,
-      encodedPayload: await codec.encode(payload, {
-        tenantId: schedule.target.tenantId,
-        messageId,
-      }),
+      encodedPayload: await coded("encode", () =>
+        codec.encode(payload, {
+          tenantId: schedule.target.tenantId,
+          messageId,
+        }),
+      ),
       provenance: { verifiedBy: "agent-inbox:schedule", verifiedAt: timestamp },
       status: "pending",
       attempts: 0,
@@ -209,7 +251,7 @@ export const createAgentInbox = ({
       updatedAt: timestamp,
     });
     if (
-      !(await store.advanceSchedule({
+      !(await watchedStore(store).advanceSchedule({
         id: schedule.id,
         expectedNextAt: occurrence,
         nextAt,
@@ -230,7 +272,7 @@ export const createAgentInbox = ({
     } = {},
   ) => {
     const claimedAt = now();
-    const message = await store.claim({
+    const message = await watchedStore(store).claim({
       workerId,
       now: new Date(claimedAt).toISOString(),
       leaseExpiresAt: new Date(
@@ -239,24 +281,30 @@ export const createAgentInbox = ({
     });
     if (!message) return undefined;
     try {
-      const payload = await codec.decode(message.encodedPayload, {
-        tenantId: message.target.tenantId,
-        messageId: message.id,
-      });
-      await handler({ message, payload });
+      const payload = await coded("decode", () =>
+        codec.decode(message.encodedPayload, {
+          tenantId: message.target.tenantId,
+          messageId: message.id,
+        }),
+      );
+      await recordAgentInboxCall("handlers", "handler", () =>
+        handler({ message, payload }),
+      );
       if (
-        !(await store.complete({
+        !(await watchedStore(store).complete({
           id: message.id,
           workerId,
           now: new Date(now()).toISOString(),
         }))
-      )
+      ) {
+        recordAgentInboxProblem("store", "store.complete", "conflict");
         throw new Error("Agent inbox lease was lost");
+      }
       return { ...message, status: "completed" as const };
     } catch (error) {
       const deadLetter = message.attempts >= message.maxAttempts;
       const current = now();
-      await store.retry({
+      await watchedStore(store).retry({
         id: message.id,
         workerId,
         now: new Date(current).toISOString(),

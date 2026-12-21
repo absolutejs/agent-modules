@@ -48,3 +48,28 @@ server stores the full input and only returns its digest, expires plans quickly,
 binds them to the operator, refuses denied or approval-pending plans, and uses
 the same leased idempotency store for execution. The browser cannot mutate a
 plan between review and execution.
+
+## Health checks
+
+`@absolutejs/agent-control/health` gives checks for `@absolutejs/health` (an
+optional peer):
+
+```ts
+import { createHealthChecker } from "@absolutejs/health";
+import { createAgentControlHealthChecks } from "@absolutejs/agent-control/health";
+
+const checker = createHealthChecker({
+  checks: createAgentControlHealthChecks(),
+});
+```
+
+| Check                      | Fails when                                                                                                                    |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `agent_control_operations` | The operation store keeps failing. A key reused for a different request doesn't count; a completion that lost its lease does. |
+| `agent_control_console`    | Degraded. The console's `data` keeps failing.                                                                                 |
+| `agent_control_playground` | Degraded. The playground's plan store or adapter keeps failing.                                                               |
+
+The control, console and playground handlers record their calls; nothing to
+wire. Messages carry method names and counts only, never an agent, operator,
+reason or plan. Options: `windowMs` (15 min), `failAfter` (3), `graceMs` (2
+min), `exclude`, `describe`, `group`.

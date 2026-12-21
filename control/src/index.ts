@@ -7,9 +7,11 @@ import {
   text,
   type PgAsyncDatabase,
 } from "drizzle-orm/pg-core";
+import { watchOperationStore } from "./watchOperations";
 
 export * from "./console";
 export * from "./playground";
+export { watchOperationStore } from "./watchOperations";
 
 export type Operator = { id: string; scopes: readonly string[] };
 export type OperationRecord = {
@@ -162,6 +164,7 @@ export const createAgentControlHandler =
     now?: () => number;
   }) =>
   async (request: Request): Promise<Response | null> => {
+    const watched = watchOperationStore(operations);
     const url = new URL(request.url);
     if (!url.pathname.startsWith(`${basePath}/agents/`)) return null;
     const operator = await authorize(request);
@@ -215,7 +218,7 @@ export const createAgentControlHandler =
     const digest = await hash({ action, agentId, reason: body.reason });
     let claim;
     try {
-      claim = await operations.claim(body.operationId, digest, now(), 30_000);
+      claim = await watched.claim(body.operationId, digest, now(), 30_000);
     } catch (error) {
       return Response.json(
         { error: error instanceof Error ? error.message : "conflict" },
@@ -237,7 +240,7 @@ export const createAgentControlHandler =
           })
         : (await control.restore(agentId),
           { agentId, restored: true, restoredBy: operator.id });
-    if (!(await operations.complete(body.operationId, digest, response)))
+    if (!(await watched.complete(body.operationId, digest, response)))
       throw new Error("Control operation completion lost");
     return Response.json(response);
   };

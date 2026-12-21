@@ -1,5 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { createAgentInbox, createMemoryAgentInboxStore } from "../src";
+import {
+  createAgentInbox,
+  createMemoryAgentInboxStore,
+  type AgentInboxCodec,
+  type AgentInboxVerifier,
+} from "../src";
+import {
+  type AgentInboxHealthCheckName,
+  clearAgentInboxHealthLog,
+  createAgentInboxHealthChecks,
+} from "../src/health";
 const target = {
   tenantId: "tenant",
   userId: "user",
@@ -148,5 +158,110 @@ describe("agent inbox", () => {
       await inbox.cancelMessage({ id: message!.id, tenantId: "tenant" }),
     ).toBe(true);
     expect((await inbox.listMessages("tenant"))[0]?.status).toBe("cancelled");
+  });
+});
+
+describe("health", () => {
+  const run = async (name: AgentInboxHealthCheckName) => {
+    const check = createAgentInboxHealthChecks({ graceMs: 0 }).find(
+      (entry) => entry.name === name,
+    );
+    if (!check) throw new Error(`no check ${name}`);
+    return check.check();
+  };
+  const refused = async (): Promise<never> => {
+    throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
+  };
+  const event = (eventId: string) => ({
+    source: "github",
+    eventId,
+    kind: "push",
+    body: new TextEncoder().encode("{}"),
+    headers: new Headers(),
+  });
+  const subscribed = async (
+    verify: AgentInboxVerifier["verify"],
+    codec?: AgentInboxCodec,
+  ) => {
+    let n = 0;
+    const inbox = createAgentInbox({
+      store: createMemoryAgentInboxStore(),
+      verifiers: { github: { id: "github-sha256", verify } },
+      ...(codec && { codec }),
+      id: () => `id-${++n}`,
+    });
+    await inbox.subscribe({
+      id: "sub",
+      target,
+      source: "github",
+      kinds: ["push"],
+      maxAttempts: 3,
+      messageTtlMs: 60_000,
+      enabled: true,
+      createdAt: "2026-07-15T00:00:00Z",
+    });
+    return inbox;
+  };
+  const valid: AgentInboxVerifier["verify"] = async ({ eventId }) => ({
+    valid: true,
+    tenantId: "tenant",
+    payload: { eventId },
+  });
+
+  test("a forged webhook is a decision; a verifier throwing fails", async () => {
+    clearAgentInboxHealthLog();
+    const forged = await subscribed(async () => ({ valid: false }));
+    for (const id of ["a", "b", "c"])
+      await forged.ingest(event(id)).catch(() => undefined);
+    expect((await run("agent_inbox_verifiers")).status).toBe("pass");
+    const broken = await subscribed(refused);
+    for (const id of ["a", "b", "c"])
+      await broken.ingest(event(id)).catch(() => undefined);
+    expect(await run("agent_inbox_verifiers")).toMatchObject({
+      observed: { failing: ["github"] },
+      status: "fail",
+    });
+  });
+
+  test("a store that keeps failing fails, keyed by method", async () => {
+    clearAgentInboxHealthLog();
+    const inbox = createAgentInbox({
+      store: { ...createMemoryAgentInboxStore(), claim: refused },
+      verifiers: {},
+    });
+    for (const worker of ["a", "b", "c"])
+      await inbox.workOne(worker, async () => undefined).catch(() => undefined);
+    expect(await run("agent_inbox_store")).toMatchObject({
+      observed: { failing: ["store.claim"] },
+      status: "fail",
+    });
+  });
+
+  test("payloads that won't decrypt fail the codec", async () => {
+    clearAgentInboxHealthLog();
+    const inbox = await subscribed(valid, {
+      decode: refused,
+      encode: async (value) => value,
+    });
+    for (const id of ["a", "b", "c"]) await inbox.ingest(event(id));
+    for (const worker of ["a", "b", "c"])
+      await inbox.workOne(worker, async () => undefined).catch(() => undefined);
+    expect(await run("agent_inbox_codec")).toMatchObject({
+      message: expect.stringContaining("the key changed"),
+      status: "fail",
+    });
+  });
+
+  test("handlers that keep failing degrade deliveries", async () => {
+    clearAgentInboxHealthLog();
+    const inbox = await subscribed(valid);
+    for (const id of ["a", "b", "c"]) await inbox.ingest(event(id));
+    for (const worker of ["a", "b", "c"])
+      await inbox.workOne(worker, refused).catch(() => undefined);
+    expect(await run("agent_inbox_handlers")).toMatchObject({
+      observed: { failing: ["handler"] },
+      status: "fail",
+    });
+    expect((await run("agent_inbox_store")).status).toBe("pass");
   });
 });

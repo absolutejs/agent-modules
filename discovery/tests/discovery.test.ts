@@ -8,10 +8,16 @@ import {
   createMemoryAgentRegistry,
   fetchAgentDocument,
   signAgentDocument,
+  submitAgentDocument,
   toA2AAgentCard,
   verifyAgentDocument,
   type AgentDiscoveryDocument,
 } from "../src";
+import {
+  type AgentDiscoveryHealthCheckName,
+  clearAgentDiscoveryHealthLog,
+  createAgentDiscoveryHealthChecks,
+} from "../src/health";
 
 const key = new TextEncoder().encode("test-discovery-key");
 const signer = {
@@ -223,5 +229,81 @@ describe("agent discovery", () => {
         url: document.id,
       }),
     ).rejects.toThrow("not JSON");
+  });
+});
+
+describe("health", () => {
+  const run = async (name: AgentDiscoveryHealthCheckName) => {
+    const check = createAgentDiscoveryHealthChecks({ graceMs: 0 }).find(
+      (entry) => entry.name === name,
+    );
+    if (!check) throw new Error(`no check ${name}`);
+    return check.check();
+  };
+  const refused = async (): Promise<never> => {
+    throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
+  };
+  const thrice = async (work: () => Promise<unknown>) => {
+    for (let index = 0; index < 3; index += 1)
+      await work().catch(() => undefined);
+  };
+
+  test("a registry store that keeps failing fails, keyed by method", async () => {
+    clearAgentDiscoveryHealthLog();
+    const registry = createAgentRegistry({
+      store: { get: refused, list: refused, remove: refused, upsert: refused },
+      verifier,
+    });
+    const signed = await signAgentDocument(document, signer);
+    await thrice(() => registry.publish(signed));
+    expect(await run("agent_discovery_registry")).toMatchObject({
+      observed: { failing: ["store.get"] },
+      status: "fail",
+    });
+  });
+
+  test("a verifier refusing is a decision; one throwing fails", async () => {
+    clearAgentDiscoveryHealthLog();
+    const signed = await signAgentDocument(document, signer);
+    const tampered = {
+      ...signed,
+      document: { ...signed.document, name: "Impostor" },
+    };
+    await thrice(() => verifyAgentDocument(tampered, verifier));
+    expect((await run("agent_discovery_verifier")).status).toBe("pass");
+    await thrice(() => verifyAgentDocument(signed, { verify: refused }));
+    expect((await run("agent_discovery_verifier")).status).toBe("fail");
+  });
+
+  test("a registry refusing the app's credentials fails at once", async () => {
+    clearAgentDiscoveryHealthLog();
+    const signed = await signAgentDocument(document, signer);
+    await submitAgentDocument({
+      document: signed,
+      fetch: async () => new Response("no", { status: 401 }),
+      registryUrl: "https://registry.example",
+    }).catch(() => undefined);
+    expect(await run("agent_discovery_submit")).toMatchObject({
+      message: expect.stringContaining("credentials"),
+      status: "fail",
+    });
+  });
+
+  test("a remote agent's 404 never counts; its host failing does", async () => {
+    clearAgentDiscoveryHealthLog();
+    const fetchFrom = (status: number) => () =>
+      fetchAgentDocument({
+        fetch: async () => new Response("x", { status }),
+        url: "https://agents.example/.well-known/absolute-agent.json",
+      });
+    await thrice(fetchFrom(404));
+    expect((await run("agent_discovery_fetch")).observed).toMatchObject({
+      failures: 0,
+    });
+    await thrice(fetchFrom(503));
+    expect(await run("agent_discovery_fetch")).toMatchObject({
+      message: expect.stringContaining("can't be reached"),
+      status: "fail",
+    });
   });
 });

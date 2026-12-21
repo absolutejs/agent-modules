@@ -5,6 +5,16 @@
 		{
 			"changes": [
 				{
+					"kind": "added",
+					"summary": "Health checks at @absolutejs/agent-inbox/health, for @absolutejs/health: the inbox store and lost leases, webhook verifiers by source (throwing, never a forged event), payload encryption, and handler deliveries. createAgentInbox records each"
+				}
+			],
+			"date": "2026-12-21",
+			"version": "0.4.1"
+		},
+		{
+			"changes": [
+				{
 					"kind": "fixed",
 					"summary": "Rebuilt on drizzle-orm 1.0.0-rc.6 so the messages, schedules and subscriptions tables carry rc.6's table config (isAlias) and are assignable to PgTable in rc.6 consumers",
 					"symbols": [

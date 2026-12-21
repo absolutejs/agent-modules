@@ -20,3 +20,28 @@ taints only while recording evidence and a new digest; there is no implicit
 "trusted because the model said so" conversion. Proof verification is injected,
 so signed discovery descriptors, DSSE, JWTs, or provider KMS can share the same
 contract.
+
+## Health checks
+
+`@absolutejs/agent-trust/health` gives checks for `@absolutejs/health` (an
+optional peer):
+
+```ts
+import { createHealthChecker } from "@absolutejs/health";
+import { createAgentTrustHealthChecks } from "@absolutejs/agent-trust/health";
+
+const checker = createHealthChecker({
+  checks: createAgentTrustHealthChecks(),
+});
+```
+
+| Check                    | Fails when                                                               |
+| ------------------------ | ------------------------------------------------------------------------ |
+| `agent_trust_proofs`     | The proof verifier keeps throwing. A proof found invalid doesn't count.  |
+| `agent_trust_sanitizers` | A sanitizer keeps throwing or returning no evidence.                     |
+| `agent_trust_detectors`  | The prompt-injection detector keeps throwing. A detection doesn't count. |
+
+Proofs, sanitizers and detectors are recorded as they run; nothing to wire. A
+value denied at a sink does not count. Messages carry sanitizer ids and counts
+only, never a value, source or digest. Options: `windowMs` (15 min), `failAfter`
+(3), `graceMs` (2 min), `exclude`, `describe`, `group`.

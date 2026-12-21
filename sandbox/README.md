@@ -23,3 +23,29 @@ system may have accepted the effect before the error reached the broker, so an
 automatic retry would risk duplication. Filesystem adapters must resolve
 symlinks/real paths before access; process adapters must enforce the grant's
 timeout and output ceilings at the operating-system boundary.
+
+## Health checks
+
+`@absolutejs/agent-sandbox/health` gives checks for `@absolutejs/health` (an
+optional peer):
+
+```ts
+import { createHealthChecker } from "@absolutejs/health";
+import { createAgentSandboxHealthChecks } from "@absolutejs/agent-sandbox/health";
+
+const checker = createHealthChecker({
+  checks: createAgentSandboxHealthChecks(),
+});
+```
+
+| Check                       | Fails when                                                                                            |
+| --------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `agent_sandbox_store`       | The operation store keeps failing, or completions keep losing their lease.                            |
+| `agent_sandbox_grants`      | `verifyGrant` keeps throwing. A grant found invalid doesn't count.                                    |
+| `agent_sandbox_credentials` | `resolveCredential` keeps failing.                                                                    |
+| `agent_sandbox_adapters`    | Degraded. An adapter keeps failing its actions. A refused redirect or oversized answer doesn't count. |
+
+`createAgentSandbox` records its calls; nothing to wire. Use limits and an
+action already running do not count. Messages carry action kinds, methods and
+counts only, never a grant, URL or credential. Options: `windowMs` (15 min),
+`failAfter` (3), `graceMs` (2 min), `exclude`, `describe`, `group`.

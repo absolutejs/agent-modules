@@ -4,11 +4,18 @@ import {
   AGENT_INSTRUCTION_POLICY,
   compileAgentContext,
   compileGuardedAgentContext,
+  detectPromptInjection,
   deriveAgentValue,
   enforceAgentTrustPolicy,
+  sanitizeAgentValue,
   trustAgentValue,
   withAgentValueDigest,
 } from "../src";
+import {
+  type AgentTrustHealthCheckName,
+  clearAgentTrustHealthLog,
+  createAgentTrustHealthChecks,
+} from "../src/health";
 
 const provenance = {
   source: "https://web.example/page",
@@ -65,5 +72,71 @@ describe("agent trust", () => {
         AGENT_ACTION_POLICY,
       ),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe("health", () => {
+  const run = async (name: AgentTrustHealthCheckName) => {
+    const check = createAgentTrustHealthChecks({ graceMs: 0 }).find(
+      (entry) => entry.name === name,
+    );
+    if (!check) throw new Error(`no check ${name}`);
+    return check.check();
+  };
+  const refused = async (): Promise<never> => {
+    throw new Error("connect ECONNREFUSED 127.0.0.1:443");
+  };
+  const value = () =>
+    trustAgentValue("text", {
+      purpose: "data",
+      authority: "external",
+      provenance,
+      taints: ["external"],
+    });
+  const verified = {
+    ...AGENT_ACTION_POLICY,
+    allowedAuthorities: undefined,
+    allowedPurposes: ["data" as const],
+    deniedTaints: [],
+    requireDigest: false,
+    requireVerifiedProof: true,
+    sink: "test",
+  };
+  const thrice = async (work: () => Promise<unknown>) => {
+    for (let index = 0; index < 3; index += 1)
+      await work().catch(() => undefined);
+  };
+
+  test("a proof found invalid is a decision; a verifier throwing fails", async () => {
+    clearAgentTrustHealthLog();
+    await thrice(() =>
+      enforceAgentTrustPolicy(value(), verified, async () => false),
+    );
+    expect((await run("agent_trust_proofs")).status).toBe("pass");
+    await thrice(() => enforceAgentTrustPolicy(value(), verified, refused));
+    expect((await run("agent_trust_proofs")).status).toBe("fail");
+  });
+
+  test("a sanitizer without evidence or throwing fails, keyed by id", async () => {
+    clearAgentTrustHealthLog();
+    await thrice(() =>
+      sanitizeAgentValue(value(), {
+        id: "html",
+        removes: ["external"],
+        run: (text) => ({ evidence: undefined, value: text }),
+      }),
+    );
+    expect(await run("agent_trust_sanitizers")).toMatchObject({
+      observed: { failing: ["html"] },
+      status: "fail",
+    });
+  });
+
+  test("a suspected injection is a decision; a detector throwing fails", async () => {
+    clearAgentTrustHealthLog();
+    await thrice(() => detectPromptInjection(value(), () => true));
+    expect((await run("agent_trust_detectors")).status).toBe("pass");
+    await thrice(() => detectPromptInjection(value(), refused));
+    expect((await run("agent_trust_detectors")).status).toBe("fail");
   });
 });

@@ -1,4 +1,6 @@
 import type { OperationStore, Operator } from "./index";
+import { watchAgentControlCalls } from "./healthLog";
+import { watchOperationStore } from "./watchOperations";
 
 export type AgentControlSnapshot = {
   agents: Array<{
@@ -159,6 +161,11 @@ export const createAgentControlConsoleHandler = (options: {
 }) => {
   const basePath = (options.basePath ?? "/agent-control").replace(/\/$/u, "");
   const now = options.now ?? Date.now;
+  /* Recorded for `@absolutejs/agent-control/health`. */
+  const operations = watchOperationStore(options.operations);
+  const data = watchAgentControlCalls("console", options.data, {
+    prefix: "data.",
+  });
   return async (request: Request): Promise<Response | null> => {
     const url = new URL(request.url);
     if (url.pathname !== basePath && !url.pathname.startsWith(`${basePath}/`))
@@ -189,7 +196,7 @@ export const createAgentControlConsoleHandler = (options: {
       url.pathname === `${basePath}/api/snapshot`
     ) {
       return Response.json(
-        sanitizeAgentControlSnapshot(await options.data.snapshot(operator)),
+        sanitizeAgentControlSnapshot(await data.snapshot(operator)),
         {
           headers: { "cache-control": "no-store" },
         },
@@ -224,12 +231,7 @@ export const createAgentControlConsoleHandler = (options: {
     const digest = await hash(input);
     let claim;
     try {
-      claim = await options.operations.claim(
-        operationId,
-        digest,
-        now(),
-        30_000,
-      );
+      claim = await operations.claim(operationId, digest, now(), 30_000);
     } catch (error) {
       return Response.json(
         { error: error instanceof Error ? error.message : "conflict" },
@@ -242,8 +244,8 @@ export const createAgentControlConsoleHandler = (options: {
         { error: "operation in progress" },
         { status: 409, headers: { "retry-after": "5" } },
       );
-    const response = await options.data.decideApproval(input);
-    if (!(await options.operations.complete(operationId, digest, response)))
+    const response = await data.decideApproval(input);
+    if (!(await operations.complete(operationId, digest, response)))
       throw new Error("Approval operation completion lost");
     return Response.json(response);
   };
