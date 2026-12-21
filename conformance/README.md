@@ -97,7 +97,7 @@ is what makes a pass mean something.
 
 ## License
 
-MIT
+Business Source License 1.1. Production use is free except offering it as a competing hosted AI agent security testing or red-teaming service (such as Promptfoo, Lakera Red, or SPLX); see the Additional Use Grant in [LICENSE](./LICENSE). Converts to Apache 2.0 on December 9, 2030.
 
 ## Doctor and certification changes in 0.16
 

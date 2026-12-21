@@ -51,9 +51,34 @@ Standards:
 - <https://www.w3.org/TR/vc-data-model-2.0/>
 - <https://www.w3.org/TR/vc-jose-cose/>
 
+## Health checks
+
+`@absolutejs/agent-reputation/health` gives checks for `@absolutejs/health`
+(an optional peer):
+
+```ts
+import { createHealthChecker } from "@absolutejs/health";
+import { createAgentReputationHealthChecks } from "@absolutejs/agent-reputation/health";
+
+const checker = createHealthChecker({
+  checks: createAgentReputationHealthChecks(),
+});
+```
+
+| Check                          | Fails when                                                                                        |
+| ------------------------------ | ------------------------------------------------------------------------------------------------- |
+| `agent_reputation_store`       | The evidence store keeps failing. Missing tables fail at once.                                    |
+| `agent_reputation_verifier`    | `verifyEvidence` keeps throwing. Evidence that doesn't verify doesn't count.                      |
+| `agent_reputation_credentials` | Securing or verifying credentials keeps throwing. A credential that doesn't verify doesn't count. |
+
+`createAgentReputation` and the credential helpers record their calls;
+nothing to wire. Messages carry dependency and method names only, never a
+subject, issuer or score. Options: `windowMs` (15 min), `failAfter` (3),
+`graceMs` (2 min), `exclude`, `describe`, `group`.
+
 ## License
 
-MIT
+Business Source License 1.1. Production use is free except offering it as a competing hosted AI agent identity, reputation, or verification service (such as Skyfire); see the Additional Use Grant in [LICENSE](./LICENSE). Converts to Apache 2.0 on December 9, 2030.
 
 ## Check persistence
 

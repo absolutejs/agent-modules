@@ -2,6 +2,7 @@ import type {
   AgentReputationAssessment,
   AgentReputationCredential,
 } from "./types";
+import { recordAgentReputationCall } from "./healthLog";
 
 export const AGENT_REPUTATION_CONTEXT =
   "https://absolutejs.github.io/agents/contexts/reputation/v1.json" as const;
@@ -30,7 +31,10 @@ export const createAgentReputationCredential = (input: {
 export const secureAgentReputationCredential = async <Secured>(
   credential: AgentReputationCredential,
   secure: (credential: AgentReputationCredential) => Promise<Secured> | Secured,
-) => secure(structuredClone(credential));
+) =>
+  recordAgentReputationCall("credentials", "secure", () =>
+    secure(structuredClone(credential)),
+  );
 
 export const verifyAgentReputationCredential = async (
   secured: unknown,
@@ -41,7 +45,12 @@ export const verifyAgentReputationCredential = async (
     | AgentReputationCredential
     | undefined,
 ) => {
-  const credential = await verify(secured);
+  // A credential that doesn't verify is a refusal; a verifier that throws fails.
+  const credential = await recordAgentReputationCall(
+    "credentials",
+    "verify",
+    () => verify(secured),
+  );
   if (!credential) return undefined;
   const current = Date.now();
   if (

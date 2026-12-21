@@ -1,3 +1,7 @@
+import {
+  recordAgentReputationCall,
+  watchAgentReputationCalls,
+} from "./healthLog";
 import type {
   AgentReputationAssessment,
   AgentReputationEvidence,
@@ -52,18 +56,26 @@ export const createAgentReputation = (
   options: AgentReputationServiceOptions,
 ) => {
   const now = options.now ?? Date.now;
+  // Recorded for `@absolutejs/agent-reputation/health`.
+  const store = watchAgentReputationCalls("store", options.store, {
+    prefix: "store.",
+  });
+  const verifyEvidence = options.verifyEvidence;
   const record = async (evidence: AgentReputationEvidence) => {
     validateEvidence(evidence);
     if (Date.parse(evidence.issuedAt) > now() + 300_000)
       throw new AgentReputationError("Evidence issuance is in the future");
-    const verified = options.verifyEvidence
-      ? await options.verifyEvidence(structuredClone(evidence))
+    // Evidence that doesn't verify is a refusal; a verifier that throws fails.
+    const verified = verifyEvidence
+      ? await recordAgentReputationCall("verifier", "verify-evidence", () =>
+          verifyEvidence(structuredClone(evidence)),
+        )
       : false;
     if (!verified && options.allowUnverified !== true)
       throw new AgentReputationError(
         "Evidence could not be cryptographically verified",
       );
-    await options.store.put({
+    await store.put({
       ...structuredClone(evidence),
       recordedAt: new Date(now()).toISOString(),
       verified,
@@ -77,11 +89,8 @@ export const createAgentReputation = (
     if (!scope)
       throw new AgentReputationError("A reputation scope is required");
     const current = now();
-    const grouped = new Map<
-      string,
-      Awaited<ReturnType<typeof options.store.list>>
-    >();
-    for (const evidence of await options.store.list(subject, scope)) {
+    const grouped = new Map<string, Awaited<ReturnType<typeof store.list>>>();
+    for (const evidence of await store.list(subject, scope)) {
       if (
         evidence.revokedAt ||
         (!evidence.verified && options.allowUnverified !== true) ||
@@ -133,6 +142,6 @@ export const createAgentReputation = (
     assess,
     record,
     revoke: async (evidenceId: string) =>
-      options.store.revoke(evidenceId, new Date(now()).toISOString()),
+      store.revoke(evidenceId, new Date(now()).toISOString()),
   };
 };

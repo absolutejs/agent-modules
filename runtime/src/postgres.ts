@@ -132,7 +132,7 @@ export const createPostgresAgentRuntimeStore = ({
     claimDue: async ({ workerId, now, leaseExpiresAt }) =>
       client.transaction(async (tx) => {
         const result = await tx.query<RunRow>(
-          `SELECT document FROM ${ns}.runs WHERE cancel_requested_at IS NULL AND (status='queued' OR (status='waiting' AND wake_at <= $1::timestamptz) OR (status='running' AND lease_expires_at <= $1::timestamptz)) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1`,
+          `SELECT document FROM ${ns}.runs WHERE (cancel_requested_at IS NULL AND (status='queued' OR (status='waiting' AND wake_at <= $1::timestamptz))) OR (status='running' AND lease_expires_at <= $1::timestamptz) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1`,
           [now],
         );
         const run = result.rows[0]?.document;
