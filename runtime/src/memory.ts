@@ -31,12 +31,14 @@ export const createMemoryAgentRuntimeStore = (): AgentRuntimeStore => {
       const due = [...runs.values()]
         .filter(
           (run) =>
-            (run.status === "queued" ||
+            ((run.status === "queued" ||
               (run.status === "waiting" &&
-                Date.parse(run.wakeAt ?? "") <= timestamp) ||
-              (run.status === "running" &&
-                Date.parse(run.leaseExpiresAt ?? "") <= timestamp)) &&
-            run.cancelRequestedAt === undefined,
+                Date.parse(run.wakeAt ?? "") <= timestamp)) &&
+              run.cancelRequestedAt === undefined) ||
+            // An abandoned run is claimed even when cancelled, so a worker
+            // can finish the cancellation.
+            (run.status === "running" &&
+              Date.parse(run.leaseExpiresAt ?? "") <= timestamp),
         )
         .sort((left, right) =>
           left.createdAt.localeCompare(right.createdAt),

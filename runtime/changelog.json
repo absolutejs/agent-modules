@@ -6,6 +6,36 @@
 			"changes": [
 				{
 					"kind": "fixed",
+					"summary": "A run whose cancellation was requested while its worker died stayed running forever, because no store claimed a cancelled run. The memory, Postgres and Drizzle stores now claim an abandoned run even when cancelled, so a worker finishes the cancellation",
+					"symbols": [
+						"createMemoryAgentRuntimeStore",
+						"createPostgresAgentRuntimeStore",
+						"createDrizzleAgentRuntimeStore"
+					]
+				},
+				{
+					"kind": "added",
+					"summary": "Health checks for @absolutejs/health at @absolutejs/agent-runtime/health: the run store, the driver, effects, onEvent, leases, and (given the store) a backlog of due runs no worker has taken. createAgentRuntime records its calls; a run out of budget and a deferred effect never count",
+					"symbols": [
+						"createAgentRuntimeHealthChecks",
+						"clearAgentRuntimeHealthLog"
+					]
+				},
+				{
+					"kind": "fixed",
+					"summary": "The runtime renews a run's lease while a driver call or an effect is in flight, every leaseMs / 3, so a call longer than leaseMs no longer lets another worker claim the run and repeat it (an effect could run twice)",
+					"symbols": [
+						"createAgentRuntime"
+					]
+				}
+			],
+			"date": "2026-12-21",
+			"version": "0.3.1"
+		},
+		{
+			"changes": [
+				{
+					"kind": "fixed",
 					"summary": "Rebuilt on drizzle-orm 1.0.0-rc.6 so the runs and steps tables carry rc.6's table config (isAlias) and are assignable to PgTable in rc.6 consumers",
 					"symbols": [
 						"agentRuntimeDrizzleSchema"

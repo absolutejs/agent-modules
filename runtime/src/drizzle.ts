@@ -183,15 +183,19 @@ export const createDrizzleAgentRuntimeStore = <DB extends AnyPgDatabase>(
             .select({ document: runs.document })
             .from(runs)
             .where(
-              and(
-                isNull(runs.cancel_requested_at),
-                or(
-                  eq(runs.status, "queued"),
-                  and(eq(runs.status, "waiting"), lte(runs.wake_at, instant)),
-                  and(
-                    eq(runs.status, "running"),
-                    lte(runs.lease_expires_at, instant),
+              or(
+                and(
+                  isNull(runs.cancel_requested_at),
+                  or(
+                    eq(runs.status, "queued"),
+                    and(eq(runs.status, "waiting"), lte(runs.wake_at, instant)),
                   ),
+                ),
+                // An abandoned run is claimed even when cancelled, so a
+                // worker can finish the cancellation.
+                and(
+                  eq(runs.status, "running"),
+                  lte(runs.lease_expires_at, instant),
                 ),
               ),
             )
