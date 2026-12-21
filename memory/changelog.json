@@ -5,6 +5,16 @@
 		{
 			"changes": [
 				{
+					"kind": "added",
+					"summary": "Health checks at @absolutejs/agent-memory/health, for @absolutejs/health: the memory store (a version conflict never counts), memory encryption, and the search index. createAgentMemory records each"
+				}
+			],
+			"date": "2026-12-21",
+			"version": "0.2.1"
+		},
+		{
+			"changes": [
+				{
 					"kind": "fixed",
 					"summary": "Rebuilt on drizzle-orm 1.0.0-rc.6 so the records and requests tables carry rc.6's table config (isAlias) and are assignable to PgTable in rc.6 consumers",
 					"symbols": [

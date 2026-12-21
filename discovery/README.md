@@ -54,3 +54,29 @@ Apply `agentDiscoveryPostgresSchemaSql()` through your migration system first.
 `authorizePublish` hook; accepted submissions still have to pass signature and
 descriptor verification. Registries can advertise federation feeds so independent
 indexes can exchange verified records without introducing a central provider.
+
+## Health checks
+
+`@absolutejs/agent-discovery/health` gives checks for `@absolutejs/health` (an
+optional peer):
+
+```ts
+import { createHealthChecker } from "@absolutejs/health";
+import { createAgentDiscoveryHealthChecks } from "@absolutejs/agent-discovery/health";
+
+const checker = createHealthChecker({
+  checks: createAgentDiscoveryHealthChecks(),
+});
+```
+
+| Check                      | Fails when                                                                                             |
+| -------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `agent_discovery_registry` | The registry store keeps failing.                                                                      |
+| `agent_discovery_verifier` | The signature verifier keeps throwing. A signature found invalid doesn't count.                        |
+| `agent_discovery_submit`   | Submitting to a registry keeps failing. A 401 fails at once.                                           |
+| `agent_discovery_fetch`    | Degraded. Agent hosts keep failing to connect or answering 5xx. A 404 or a bad document doesn't count. |
+
+`createAgentRegistry`, verification, `submitAgentDocument` and
+`fetchAgentDocument` record their calls; nothing to wire. Messages carry method
+names and counts only, never an agent, URL or key. Options: `windowMs` (15 min),
+`failAfter` (3), `graceMs` (2 min), `exclude`, `describe`, `group`.

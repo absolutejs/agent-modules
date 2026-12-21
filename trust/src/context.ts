@@ -4,6 +4,7 @@ import type {
   AgentTrustSinkPolicy,
   TrustedAgentValue,
 } from "./types";
+import { recordAgentTrustCall } from "./healthLog";
 
 export type AgentContextSegment = {
   channel: "instructions" | "data";
@@ -69,7 +70,11 @@ export const detectPromptInjection = async <Value>(
   input: TrustedAgentValue<Value>,
   detector: (value: Value) => boolean | Promise<boolean>,
 ): Promise<TrustedAgentValue<Value>> =>
-  (await detector(input.value))
+  /* Recorded for `@absolutejs/agent-trust/health`: a detection is a decision;
+   * a detector that throws failed. */
+  (await recordAgentTrustCall("detectors", "detect", () =>
+    detector(input.value),
+  ))
     ? {
         ...structuredClone(input),
         taints: [

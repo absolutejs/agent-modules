@@ -8,6 +8,7 @@ import type {
   VerificationResult,
 } from "./types";
 import { validateAgentDocument } from "./validation";
+import { recordAgentDiscoveryCall } from "./healthLog";
 
 const encode = (value: Uint8Array) => Buffer.from(value).toString("base64url");
 const decode = (value: string) =>
@@ -73,12 +74,16 @@ export const verifyAgentDocument = async (
       continue;
     }
     const { value, ...unsigned } = signature;
-    const valid = await verifier.verify({
-      algorithm: signature.algorithm,
-      keyId: signature.keyId,
-      payload: signaturePayload(signed.document, unsigned),
-      signature: decode(value),
-    });
+    /* Recorded for `@absolutejs/agent-discovery/health`: a verifier that
+     * throws failed; one that answers false decided. */
+    const valid = await recordAgentDiscoveryCall("verifier", "verify", () =>
+      verifier.verify({
+        algorithm: signature.algorithm,
+        keyId: signature.keyId,
+        payload: signaturePayload(signed.document, unsigned),
+        signature: decode(value),
+      }),
+    );
     if (valid) validKeyIds.push(signature.keyId);
     else errors.push(`invalid signature for ${signature.keyId}`);
   }

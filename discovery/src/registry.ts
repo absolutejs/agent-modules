@@ -8,6 +8,7 @@ import type {
   SignedAgentDiscoveryDocument,
 } from "./types";
 import { verifyAgentDocument } from "./signatures";
+import { watchAgentDiscoveryCalls } from "./healthLog";
 
 const normalized = (value: string) =>
   value.toLocaleLowerCase().normalize("NFKC");
@@ -129,6 +130,19 @@ export const createMemoryAgentRegistry = (): AgentRegistryStore => {
   };
 };
 
+/* Recorded for `@absolutejs/agent-discovery/health`: each registry store
+ * wrapped once, however many registries share it. */
+const watchedStores = new WeakMap<AgentRegistryStore, AgentRegistryStore>();
+const watchedRegistry = (store: AgentRegistryStore) => {
+  const known = watchedStores.get(store);
+  if (known) return known;
+  const watched = watchAgentDiscoveryCalls("registry", store, {
+    prefix: "store.",
+  });
+  watchedStores.set(store, watched);
+  return watched;
+};
+
 export const createAgentRegistry = ({
   store,
   verifier,
@@ -147,8 +161,8 @@ export const createAgentRegistry = ({
         `Agent discovery verification failed: ${verification.errors.join(", ")}`,
       );
     const now = new Date().toISOString();
-    const existing = await store.get(signed.document.id);
-    await store.upsert({
+    const existing = await watchedRegistry(store).get(signed.document.id);
+    await watchedRegistry(store).upsert({
       signed,
       verified: verification.ok,
       firstSeenAt: existing?.firstSeenAt ?? now,
@@ -156,8 +170,8 @@ export const createAgentRegistry = ({
     });
     return verification;
   },
-  get: (id: string) => store.get(id),
-  remove: (id: string) => store.remove(id),
+  get: (id: string) => watchedRegistry(store).get(id),
+  remove: (id: string) => watchedRegistry(store).remove(id),
   search: async (
     query: AgentSearchQuery,
   ): Promise<{
@@ -168,7 +182,7 @@ export const createAgentRegistry = ({
     const offset = query.cursor
       ? Number.parseInt(Buffer.from(query.cursor, "base64url").toString(), 10)
       : 0;
-    const records = await store.list({
+    const records = await watchedRegistry(store).list({
       ...query,
       limit: Math.min(100, limit + offset + 1),
     });

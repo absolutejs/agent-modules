@@ -1,4 +1,6 @@
 import type { OperationStore, Operator } from "./index";
+import { watchAgentControlCalls } from "./healthLog";
+import { watchOperationStore } from "./watchOperations";
 
 export type AgentPlaygroundCatalogItem = {
   description?: string;
@@ -137,6 +139,18 @@ export const createAgentPlaygroundHandler = (options: {
 }) => {
   const base = (options.basePath ?? "/agent-playground").replace(/\/$/u, "");
   const now = options.now ?? Date.now;
+  /* Recorded for `@absolutejs/agent-control/health`. A plan id already taken
+   * is the store refusing a duplicate, not failing. */
+  const operations = watchOperationStore(options.operations);
+  const plans = watchAgentControlCalls("playground", options.plans, {
+    prefix: "plans.",
+    skip: (error) =>
+      error instanceof Error &&
+      error.message === "Playground plan already exists",
+  });
+  const adapter = watchAgentControlCalls("playground", options.adapter, {
+    prefix: "adapter.",
+  });
   const mutationAllowed = (request: Request, url: URL) =>
     request.headers.get("origin") === url.origin &&
     request.headers.get("x-agent-control-intent") === "mutate";
@@ -169,12 +183,9 @@ export const createAgentPlaygroundHandler = (options: {
       });
     }
     if (request.method === "GET" && url.pathname === `${base}/api/catalog`)
-      return Response.json(
-        safeCatalog(await options.adapter.catalog(operator)),
-        {
-          headers: { "cache-control": "no-store" },
-        },
-      );
+      return Response.json(safeCatalog(await adapter.catalog(operator)), {
+        headers: { "cache-control": "no-store" },
+      });
     if (request.method === "POST" && url.pathname === `${base}/api/plans`) {
       if (!mutationAllowed(request, url))
         return new Response("Cross-site mutation denied", { status: 403 });
@@ -193,7 +204,7 @@ export const createAgentPlaygroundHandler = (options: {
       const agentId = text(body.agentId, "agent id", 256);
       const operation = text(body.operation, "operation", 256);
       const inputDigest = await digest(body.input ?? null);
-      const proposed = await options.adapter.plan(
+      const proposed = await adapter.plan(
         { agentId, input: structuredClone(body.input ?? null), operation },
         operator,
       );
@@ -237,7 +248,7 @@ export const createAgentPlaygroundHandler = (options: {
         })),
         summary: text(proposed.summary, "summary"),
       };
-      await options.plans.save(plan);
+      await plans.save(plan);
       const { input: _input, ...visible } = plan;
       return Response.json(visible, {
         status: 201,
@@ -258,10 +269,7 @@ export const createAgentPlaygroundHandler = (options: {
         { error: "Idempotency-Key is required" },
         { status: 400 },
       );
-    const plan = await options.plans.get(
-      decodeURIComponent(execute[1]),
-      operator.id,
-    );
+    const plan = await plans.get(decodeURIComponent(execute[1]), operator.id);
     if (!plan)
       return Response.json(
         { error: "Plan not found or expired" },
@@ -278,7 +286,7 @@ export const createAgentPlaygroundHandler = (options: {
     });
     let claim;
     try {
-      claim = await options.operations.claim(
+      claim = await operations.claim(
         `playground:${plan.planId}`,
         binding,
         now(),
@@ -296,16 +304,9 @@ export const createAgentPlaygroundHandler = (options: {
         { error: "operation in progress" },
         { status: 409, headers: { "retry-after": "5" } },
       );
-    const result = await options.adapter.execute(
-      structuredClone(plan),
-      operator,
-    );
+    const result = await adapter.execute(structuredClone(plan), operator);
     if (
-      !(await options.operations.complete(
-        `playground:${plan.planId}`,
-        binding,
-        result,
-      ))
+      !(await operations.complete(`playground:${plan.planId}`, binding, result))
     )
       throw new Error("Playground execution completion lost");
     return Response.json(result);

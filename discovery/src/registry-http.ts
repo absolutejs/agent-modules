@@ -9,6 +9,7 @@ import {
   AGENT_REGISTRY_PATH,
   AGENT_SEARCH_PATH,
 } from "./types";
+import { recordAgentDiscoveryRequest } from "./healthAnswers";
 
 type Registry = {
   publish(document: SignedAgentDiscoveryDocument): Promise<unknown>;
@@ -171,15 +172,22 @@ export const submitAgentDocument = async ({
   const endpoint = new URL(AGENT_SEARCH_PATH, registryUrl);
   if (endpoint.protocol !== "https:")
     throw new Error("Agent registry submission requires HTTPS");
-  const response = await fetcher(endpoint, {
-    method: "POST",
-    redirect: "error",
-    headers: {
-      "content-type": "application/json",
-      ...(authorization ? { authorization } : {}),
-    },
-    body: json(document),
-  });
+  /* Recorded for `@absolutejs/agent-discovery/health`. */
+  const response = await recordAgentDiscoveryRequest(
+    "submit",
+    "submit",
+    () =>
+      fetcher(endpoint, {
+        method: "POST",
+        redirect: "error",
+        headers: {
+          "content-type": "application/json",
+          ...(authorization ? { authorization } : {}),
+        },
+        body: json(document),
+      }),
+    true,
+  );
   if (!response.ok)
     throw new Error(
       `Agent registry rejected submission with ${response.status}`,

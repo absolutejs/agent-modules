@@ -5,6 +5,16 @@
 		{
 			"changes": [
 				{
+					"kind": "added",
+					"summary": "Health checks at @absolutejs/agent-control/health, for @absolutejs/health: the operation store (a reused key never counts; a completion that lost its lease does), the console's data and the playground's plans and adapter. The handlers record themselves"
+				}
+			],
+			"date": "2026-12-21",
+			"version": "0.7.1"
+		},
+		{
+			"changes": [
+				{
 					"kind": "breaking",
 					"migration": {
 						"instruction": "Upgrade @absolutejs/agency to 0.8.0 alongside this release.",

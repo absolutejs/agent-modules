@@ -1,5 +1,6 @@
 import type { SignedAgentDiscoveryDocument } from "./types";
 import { validateAgentDocument } from "./validation";
+import { recordAgentDiscoveryRequest } from "./healthAnswers";
 
 export type DiscoveryFetch = (
   input: string | URL,
@@ -20,11 +21,19 @@ export const fetchAgentDocument = async ({
   const target = new URL(url);
   if (target.protocol !== "https:" || target.username || target.password)
     throw new Error("Agent discovery requires HTTPS without credentials");
-  const response = await fetcher(target, {
-    headers: { accept: "application/json" },
-    redirect: "error",
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  /* Recorded for `@absolutejs/agent-discovery/health`: unreachable hosts
+   * and 5xx count; what a remote agent publishes is its own business. */
+  const response = await recordAgentDiscoveryRequest(
+    "fetch",
+    "fetch",
+    () =>
+      fetcher(target, {
+        headers: { accept: "application/json" },
+        redirect: "error",
+        signal: AbortSignal.timeout(timeoutMs),
+      }),
+    false,
+  );
   if (!response.ok)
     throw new Error(`Agent discovery failed with ${response.status}`);
   if (

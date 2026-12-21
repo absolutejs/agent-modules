@@ -4,6 +4,11 @@ import {
   createFetchAgentSandboxAdapter,
   createMemoryAgentSandboxOperationStore,
 } from "../src";
+import {
+  type AgentSandboxHealthCheckName,
+  clearAgentSandboxHealthLog,
+  createAgentSandboxHealthChecks,
+} from "../src/health";
 
 const grant = {
   id: "grant-1",
@@ -182,5 +187,113 @@ describe("agent sandbox", () => {
       "already in progress",
     );
     expect(calls).toBe(1);
+  });
+});
+
+describe("health", () => {
+  const run = async (name: AgentSandboxHealthCheckName) => {
+    const check = createAgentSandboxHealthChecks({ graceMs: 0 }).find(
+      (entry) => entry.name === name,
+    );
+    if (!check) throw new Error(`no check ${name}`);
+    return check.check();
+  };
+  const refused = async (): Promise<never> => {
+    throw new Error("connect ECONNREFUSED 127.0.0.1:8200");
+  };
+  const roomy = {
+    ...grant,
+    capabilities: [{ ...grant.capabilities[0]!, maxUses: 100 }],
+  };
+  const action = (requestId: string) => ({
+    kind: "http" as const,
+    capabilityId: "api",
+    requestId,
+    url: "https://api.example.com/v1/messages",
+    method: "POST",
+    credentials: { authorization: "service-token" },
+  });
+  const sandboxWith = (
+    overrides: Partial<Parameters<typeof createAgentSandbox>[0]>,
+  ) =>
+    createAgentSandbox({
+      store: createMemoryAgentSandboxOperationStore(),
+      adapters: {
+        http: createFetchAgentSandboxAdapter({
+          fetch: async () => new Response("ok"),
+        }),
+      },
+      verifyGrant: () => true,
+      resolveCredential: async () => "Bearer secret",
+      now: () => Date.parse("2026-07-15T12:00:00.000Z"),
+      ...overrides,
+    });
+  const thrice = async (sandbox: ReturnType<typeof createAgentSandbox>) => {
+    for (const id of ["a", "b", "c"])
+      await sandbox
+        .execute({ grant: roomy, action: action(id) })
+        .catch(() => undefined);
+  };
+
+  test("an invalid grant is a decision; a verifier throwing fails", async () => {
+    clearAgentSandboxHealthLog();
+    await thrice(sandboxWith({ verifyGrant: () => false }));
+    expect((await run("agent_sandbox_grants")).status).toBe("pass");
+    await thrice(sandboxWith({ verifyGrant: refused }));
+    expect((await run("agent_sandbox_grants")).status).toBe("fail");
+  });
+
+  test("a vault that keeps failing fails credentials, not the adapter", async () => {
+    clearAgentSandboxHealthLog();
+    await thrice(sandboxWith({ resolveCredential: refused }));
+    expect((await run("agent_sandbox_credentials")).status).toBe("fail");
+    expect((await run("agent_sandbox_adapters")).observed).toMatchObject({
+      failures: 0,
+    });
+  });
+
+  test("a redirect refused by policy never counts; no connection does", async () => {
+    clearAgentSandboxHealthLog();
+    await thrice(
+      sandboxWith({
+        adapters: {
+          http: createFetchAgentSandboxAdapter({
+            fetch: async () =>
+              new Response(null, {
+                headers: { location: "https://elsewhere.example" },
+                status: 302,
+              }),
+          }),
+        },
+      }),
+    );
+    expect((await run("agent_sandbox_adapters")).observed).toMatchObject({
+      failures: 0,
+    });
+    await thrice(
+      sandboxWith({
+        adapters: { http: createFetchAgentSandboxAdapter({ fetch: refused }) },
+      }),
+    );
+    expect(await run("agent_sandbox_adapters")).toMatchObject({
+      observed: { failing: ["http"] },
+      status: "fail",
+    });
+  });
+
+  test("an operation store that keeps failing fails", async () => {
+    clearAgentSandboxHealthLog();
+    await thrice(
+      sandboxWith({
+        store: {
+          ...createMemoryAgentSandboxOperationStore(),
+          begin: refused,
+        },
+      }),
+    );
+    expect(await run("agent_sandbox_store")).toMatchObject({
+      observed: { failing: ["store.begin"] },
+      status: "fail",
+    });
   });
 });

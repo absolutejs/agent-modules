@@ -7,6 +7,7 @@ import type {
   AgentTrustSinkPolicy,
   TrustedAgentValue,
 } from "./types";
+import { recordAgentTrustCall } from "./healthLog";
 
 const unique = <Value>(values: readonly Value[]) => [...new Set(values)];
 const encoder = new TextEncoder();
@@ -93,7 +94,14 @@ export const sanitizeAgentValue = async <Value>(
   },
   at = new Date().toISOString(),
 ): Promise<TrustedAgentValue<Value>> => {
-  const result = await sanitizer.run(input.value);
+  /* Recorded for `@absolutejs/agent-trust/health`: a sanitizer that throws
+   * or gives no evidence failed. */
+  const result = await recordAgentTrustCall(
+    "sanitizers",
+    sanitizer.id,
+    () => sanitizer.run(input.value),
+    (answer) => answer.evidence !== undefined,
+  );
   if (result.evidence === undefined)
     throw new Error("Sanitizer must return evidence");
   return {
@@ -135,7 +143,11 @@ export const enforceAgentTrustPolicy = async (
     throw new Error(`A provenance digest is required at ${policy.sink}`);
   if (
     policy.requireVerifiedProof &&
-    (!verifyProof || !(await verifyProof(input.provenance)))
+    (!verifyProof ||
+      /* A verifier answering false decided; one that throws failed. */
+      !(await recordAgentTrustCall("proofs", "verify", () =>
+        verifyProof(input.provenance),
+      )))
   )
     throw new Error(`Verified provenance is required at ${policy.sink}`);
 };
