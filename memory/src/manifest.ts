@@ -30,7 +30,7 @@ export const manifest = defineManifest()({
   },
   integration: {
     description:
-      "The host must supply scoped authorization, durable storage, encryption, retention, erasure, provenance policy, and any retrieval index.",
+      "Bind verified actors, a reviewed request epoch, protected storage, bounded expiry and trusted provenance. Drain the versioned index outbox and verify erasure.",
     mode: "code-first",
   },
   settings: Type.Object({}),

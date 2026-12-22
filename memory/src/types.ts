@@ -9,6 +9,7 @@ export type AgentMemoryActor = {
   tenantId: string;
   userId: string;
   agentId: string;
+  runId?: string;
   delegationId?: string;
 };
 export type AgentMemoryProvenance = {
@@ -39,55 +40,100 @@ export type StoredAgentMemoryRecord = Omit<AgentMemoryRecord, "value"> & {
 export type AgentMemoryOperation =
   | "read"
   | "write"
-  | "search"
   | "delete"
-  | "erase";
-export type AgentMemoryAuthorizer = (input: {
+  | "search"
+  | "list"
+  | "erase"
+  | "prune"
+  | "sync"
+  | "migrate";
+export type AgentMemoryAccess = {
   operation: AgentMemoryOperation;
   actor: AgentMemoryActor;
   scope: AgentMemoryScope;
+  key?: string;
   record?: AgentMemoryRecord;
-}) => boolean | Promise<boolean>;
-export type AgentMemoryCodec = {
-  encode(
-    value: unknown,
-    context: { scope: AgentMemoryScope; key: string },
-  ): Promise<unknown>;
-  decode(
-    value: unknown,
-    context: { scope: AgentMemoryScope; key: string },
-  ): Promise<unknown>;
 };
+export type AgentMemoryAuthorizer = (
+  access: AgentMemoryAccess,
+) => boolean | Promise<boolean>;
+export type AgentMemoryCodec = {
+  encode(value: unknown, context: MemoryContext): Promise<unknown>;
+  decode(value: unknown, context: MemoryContext): Promise<unknown>;
+};
+export type MemoryContext = Pick<
+  AgentMemoryRecord,
+  "scope" | "key" | "id" | "version"
+>;
+export type AgentMemoryIndexJob = {
+  tenantId: string;
+  id: string;
+  version: number;
+  operation: "upsert" | "remove";
+};
+export type AgentMemorySearchIndex = {
+  destination: string;
+  versioned: true;
+  project: (record: AgentMemoryRecord) => Promise<unknown> | unknown;
+  apply: (
+    change: AgentMemoryIndexJob & { projection?: unknown; expiresAt?: string },
+    signal: AbortSignal,
+  ) => Promise<void>;
+  search: (
+    input: { scope: AgentMemoryScope; query: string; limit: number },
+    signal: AbortSignal,
+  ) => Promise<{ id: string; version: number; score: number }[]>;
+};
+export type MemoryFence = {
+  tenantId: string;
+  epoch: string;
+  destination: string;
+  generation: number;
+};
+export type MemoryWrite = {
+  subjects: string[];
+  record: StoredAgentMemoryRecord;
+  request: string;
+  binding: string;
+  expectedVersion?: number;
+  fence: MemoryFence;
+};
+export type MemoryRemoval =
+  | { kind: "subject"; userId: string }
+  | { kind: "expiry"; now: string; limit: number }
+  | {
+      kind: "key";
+      scope: AgentMemoryScope;
+      key: string;
+      id: string;
+      version: number;
+    };
 export type AgentMemoryStore = {
-  put(input: {
-    record: StoredAgentMemoryRecord;
-    requestId: string;
-    expectedVersion?: number;
-  }): Promise<StoredAgentMemoryRecord>;
+  durable: boolean;
+  fence(
+    tenantId: string,
+    epoch: string,
+    destination: string,
+  ): Promise<MemoryFence>;
+  put(input: MemoryWrite): Promise<StoredAgentMemoryRecord>;
   get(
     scope: AgentMemoryScope,
     key: string,
   ): Promise<StoredAgentMemoryRecord | undefined>;
-  getByIds(ids: readonly string[]): Promise<StoredAgentMemoryRecord[]>;
+  byId(
+    tenantId: string,
+    id: string,
+  ): Promise<StoredAgentMemoryRecord | undefined>;
   list(
     scope: AgentMemoryScope,
     limit: number,
   ): Promise<StoredAgentMemoryRecord[]>;
   listRecords(input: {
-    tenantId?: string;
+    tenantId: string;
     limit: number;
   }): Promise<StoredAgentMemoryRecord[]>;
-  delete(scope: AgentMemoryScope, key: string): Promise<boolean>;
-  eraseSubject(input: { tenantId: string; userId: string }): Promise<number>;
-  prune(now: string, limit: number): Promise<number>;
-};
-export type AgentMemorySearchIndex = {
-  upsert(record: AgentMemoryRecord): Promise<void>;
-  remove(id: string): Promise<void>;
-  search(input: {
-    scope: AgentMemoryScope;
-    query: string;
-    limit: number;
-  }): Promise<Array<{ id: string; score: number }>>;
-  eraseSubject?(input: { tenantId: string; userId: string }): Promise<void>;
+  remove(fence: MemoryFence, where: MemoryRemoval): Promise<number>;
+  pending(tenantId: string): Promise<number>;
+  jobs(tenantId: string, limit: number): Promise<AgentMemoryIndexJob[]>;
+  finish(job: AgentMemoryIndexJob, success: boolean): Promise<void>;
 };

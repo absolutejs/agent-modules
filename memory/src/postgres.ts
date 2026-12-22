@@ -15,148 +15,248 @@ export type AgentMemorySqlClient = AgentMemorySqlTransaction & {
     work: (tx: AgentMemorySqlTransaction) => Promise<Value>,
   ): Promise<Value>;
 };
-const safe = (value: string) => {
-  if (!/^[a-z_][a-z0-9_]*$/i.test(value))
-    throw new Error("Invalid SQL namespace");
+import { checkWrite, parts, conflict, text, sameFence, hash } from "./rules";
+import type { MemoryFence, AgentMemoryIndexJob } from "./types";
+export function namespaceOf(value = "agent_memory_v3") {
+  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(value))
+    throw Error("Invalid SQL namespace");
   return value;
+}
+export const agentMemoryPostgresSchemaSql = (schema?: string) => {
+  const n = namespaceOf(schema);
+  return `CREATE SCHEMA IF NOT EXISTS ${n};
+ DO $$ BEGIN IF to_regclass('${n}.records') IS NOT NULL AND to_regclass('${n}.policies') IS NULL THEN RAISE EXCEPTION 'Use a fresh reviewed memory schema'; END IF; END $$;
+ CREATE TABLE IF NOT EXISTS ${n}.policies(tenant_id text PRIMARY KEY,epoch text NOT NULL,destination text NOT NULL,generation int NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS ${n}.records(id text PRIMARY KEY,tenant_id text NOT NULL,namespace text NOT NULL,user_id text NOT NULL DEFAULT '',agent_id text NOT NULL DEFAULT '',run_id text NOT NULL DEFAULT '',memory_key text NOT NULL,version integer NOT NULL,expires_at timestamptz,document jsonb NOT NULL,updated_at timestamptz NOT NULL,authors jsonb NOT NULL, UNIQUE (tenant_id,namespace,user_id,agent_id,run_id,memory_key));
+ CREATE INDEX IF NOT EXISTS agent_memory_expiry_idx ON ${n}.records(expires_at) WHERE expires_at IS NOT NULL;
+ CREATE INDEX IF NOT EXISTS agent_memory_subject_idx ON ${n}.records(tenant_id,user_id);
+ CREATE TABLE IF NOT EXISTS ${n}.requests(tenant_id text NOT NULL,request_id text NOT NULL,binding text,record_id text,version int,PRIMARY KEY(tenant_id,request_id));
+ CREATE INDEX IF NOT EXISTS memory_request_record_idx ON ${n}.requests(record_id);
+ CREATE TABLE IF NOT EXISTS ${n}.identities(digest text PRIMARY KEY);
+ CREATE TABLE IF NOT EXISTS ${n}.outbox(tenant_id text NOT NULL,id text PRIMARY KEY,version int NOT NULL,operation text NOT NULL,queued_at timestamptz NOT NULL DEFAULT clock_timestamp());
+ CREATE INDEX IF NOT EXISTS memory_outbox_idx ON ${n}.outbox(tenant_id,queued_at);
+ CREATE TABLE IF NOT EXISTS ${n}.quarantine(digest text PRIMARY KEY);`;
 };
-export const agentMemoryPostgresSchemaSql = (schema = "agent_memory") => {
-  const ns = safe(schema);
-  return `CREATE SCHEMA IF NOT EXISTS ${ns}; CREATE TABLE IF NOT EXISTS ${ns}.records (id text PRIMARY KEY, tenant_id text NOT NULL, namespace text NOT NULL, user_id text NOT NULL DEFAULT '', agent_id text NOT NULL DEFAULT '', run_id text NOT NULL DEFAULT '', memory_key text NOT NULL, version integer NOT NULL, expires_at timestamptz, document jsonb NOT NULL, updated_at timestamptz NOT NULL, UNIQUE (tenant_id,namespace,user_id,agent_id,run_id,memory_key)); CREATE INDEX IF NOT EXISTS agent_memory_expiry_idx ON ${ns}.records (expires_at) WHERE expires_at IS NOT NULL; CREATE INDEX IF NOT EXISTS agent_memory_subject_idx ON ${ns}.records (tenant_id,user_id); CREATE TABLE IF NOT EXISTS ${ns}.requests (request_id text PRIMARY KEY, record_id text NOT NULL REFERENCES ${ns}.records(id) ON DELETE CASCADE, created_at timestamptz NOT NULL DEFAULT now());`;
-};
-const parts = (scope: AgentMemoryScope) => [
-  scope.tenantId,
-  scope.namespace,
-  scope.userId ?? "",
-  scope.agentId ?? "",
-  scope.runId ?? "",
-];
+// Legacy IDs were global. Copy only their hashes into a new schema while writers are offline.
+export function agentMemoryQuarantineSql(
+  legacy = "agent_memory",
+  schema?: string,
+) {
+  const src = namespaceOf(legacy),
+    dst = namespaceOf(schema);
+  conflict(src !== dst);
+  return `INSERT INTO ${dst}.quarantine(digest) SELECT encode(sha256(convert_to(request_id,'UTF8')),'hex') FROM ${src}.requests ON CONFLICT DO NOTHING;`;
+}
+type Row = { document: StoredAgentMemoryRecord | string };
+const doc = (r: Row) =>
+  typeof r.document === "string"
+    ? (JSON.parse(r.document) as StoredAgentMemoryRecord)
+    : r.document;
 export const createPostgresAgentMemoryStore = ({
   client,
-  schema = "agent_memory",
+  schema,
 }: {
   client: AgentMemorySqlClient;
   schema?: string;
 }): AgentMemoryStore => {
-  const ns = safe(schema);
-  const document = (
-    row: { document: StoredAgentMemoryRecord | string } | undefined,
+  const n = namespaceOf(schema);
+  const match =
+    "tenant_id=$1 AND namespace=$2 AND user_id=$3 AND agent_id=$4 AND run_id=$5";
+  const get = async (
+    tx: AgentMemorySqlTransaction,
+    s: AgentMemoryScope,
+    key: string,
   ) =>
-    row
-      ? typeof row.document === "string"
-        ? JSON.parse(row.document)
-        : row.document
-      : undefined;
+    (
+      await tx.query<Row>(
+        `SELECT document FROM ${n}.records WHERE ${match} AND memory_key=$6`,
+        [...parts(s), key],
+      )
+    ).rows.map(doc)[0];
+  async function lock(tx: AgentMemorySqlTransaction, f: MemoryFence) {
+    const row = (
+      await tx.query<MemoryFence>(
+        `SELECT tenant_id AS "tenantId",epoch,destination,generation FROM ${n}.policies WHERE tenant_id=$1 FOR UPDATE`,
+        [f.tenantId],
+      )
+    ).rows[0];
+    conflict(row);
+    sameFence(row, f);
+  }
+  const queue = `INSERT INTO ${n}.outbox(tenant_id,id,version,operation)`;
+  const merge = `ON CONFLICT(id) DO UPDATE SET version=excluded.version,operation=excluded.operation,queued_at=clock_timestamp()`;
   return {
-    put: ({ record, requestId, expectedVersion }) =>
-      client.transaction(async (tx) => {
-        await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, [
-          requestId,
-        ]);
-        const prior = document(
-          (
-            await tx.query<{ document: StoredAgentMemoryRecord | string }>(
-              `SELECT r.document FROM ${ns}.requests q JOIN ${ns}.records r ON r.id=q.record_id WHERE q.request_id=$1`,
-              [requestId],
-            )
-          ).rows[0],
-        );
-        if (prior) return prior;
-        const values = [...parts(record.scope), record.key];
-        const result =
-          expectedVersion === undefined
-            ? await tx.query<{ document: StoredAgentMemoryRecord | string }>(
-                `INSERT INTO ${ns}.records (id,tenant_id,namespace,user_id,agent_id,run_id,memory_key,version,expires_at,document,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::timestamptz,$10::jsonb,$11::timestamptz) RETURNING document`,
-                [
-                  record.id,
-                  ...values,
-                  record.version,
-                  record.expiresAt ?? null,
-                  JSON.stringify(record),
-                  record.updatedAt,
-                ],
-              )
-            : await tx.query<{ document: StoredAgentMemoryRecord | string }>(
-                `UPDATE ${ns}.records SET version=$8,expires_at=$9::timestamptz,document=$10::jsonb,updated_at=$11::timestamptz WHERE tenant_id=$1 AND namespace=$2 AND user_id=$3 AND agent_id=$4 AND run_id=$5 AND memory_key=$6 AND version=$7 RETURNING document`,
-                [
-                  ...values,
-                  expectedVersion,
-                  record.version,
-                  record.expiresAt ?? null,
-                  JSON.stringify(record),
-                  record.updatedAt,
-                ],
-              );
-        const saved = document(result.rows[0]);
-        if (!saved) throw new Error("Agent memory version conflict");
-        await tx.query(
-          `INSERT INTO ${ns}.requests (request_id,record_id) VALUES ($1,$2)`,
-          [requestId, saved.id],
-        );
-        return saved;
-      }),
-    get: async (scope, key) =>
-      document(
-        (
-          await client.query<{ document: StoredAgentMemoryRecord | string }>(
-            `SELECT document FROM ${ns}.records WHERE tenant_id=$1 AND namespace=$2 AND user_id=$3 AND agent_id=$4 AND run_id=$5 AND memory_key=$6`,
-            [...parts(scope), key],
-          )
-        ).rows[0],
-      ),
-    getByIds: async (ids) =>
-      ids.length
-        ? (
-            await client.query<{ document: StoredAgentMemoryRecord | string }>(
-              `SELECT document FROM ${ns}.records WHERE id = ANY($1::text[])`,
-              [ids],
-            )
-          ).rows.map((row) => document(row)!)
-        : [],
-    list: async (scope, limit) =>
-      (
-        await client.query<{ document: StoredAgentMemoryRecord | string }>(
-          `SELECT document FROM ${ns}.records WHERE tenant_id=$1 AND namespace=$2 AND user_id=$3 AND agent_id=$4 AND run_id=$5 ORDER BY updated_at DESC LIMIT $6`,
-          [...parts(scope), limit],
+    durable: true,
+    async fence(tenantId, epoch, destination) {
+      text(tenantId);
+      await client.query(
+        `INSERT INTO ${n}.policies(tenant_id,epoch,destination) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`,
+        [tenantId, epoch, destination],
+      );
+      const policy = (
+        await client.query<MemoryFence>(
+          `SELECT generation,epoch,destination FROM ${n}.policies WHERE tenant_id=$1`,
+          [tenantId],
         )
-      ).rows.map((row) => document(row)!),
-    listRecords: async ({ tenantId, limit }) => {
-      const bounded = Math.max(1, Math.min(limit, 200));
-      const result = tenantId
-        ? await client.query<{
-            document: StoredAgentMemoryRecord | string;
-          }>(
-            `SELECT document FROM ${ns}.records WHERE tenant_id=$1 ORDER BY updated_at DESC LIMIT $2`,
-            [tenantId, bounded],
-          )
-        : await client.query<{
-            document: StoredAgentMemoryRecord | string;
-          }>(
-            `SELECT document FROM ${ns}.records ORDER BY updated_at DESC LIMIT $1`,
-            [bounded],
-          );
-      return result.rows.map((row) => document(row)!);
+      ).rows[0];
+      conflict(
+        policy && policy.epoch === epoch && policy.destination === destination,
+      );
+      return { ...policy, tenantId };
     },
-    delete: async (scope, key) =>
-      (
-        await client.query(
-          `DELETE FROM ${ns}.records WHERE tenant_id=$1 AND namespace=$2 AND user_id=$3 AND agent_id=$4 AND run_id=$5 AND memory_key=$6 RETURNING id`,
-          [...parts(scope), key],
+    get: (scope, key) => get(client, scope, key),
+    async byId(t, id) {
+      return (
+        await client.query<Row>(
+          `SELECT document FROM ${n}.records WHERE tenant_id=$1 AND id=$2`,
+          [t, id],
         )
-      ).rows.length === 1,
-    eraseSubject: async ({ tenantId, userId }) =>
-      (
-        await client.query(
-          `DELETE FROM ${ns}.records WHERE tenant_id=$1 AND (user_id=$2 OR document->'createdBy'->>'userId'=$2) RETURNING id`,
-          [tenantId, userId],
+      ).rows.map(doc)[0];
+    },
+    async list(s, limit) {
+      return (
+        await client.query<Row>(
+          `SELECT document FROM ${n}.records WHERE ${match} ORDER BY updated_at DESC,id LIMIT $6`,
+          [...parts(s), limit],
         )
-      ).rows.length,
-    prune: async (now, limit) =>
-      (
-        await client.query(
-          `DELETE FROM ${ns}.records WHERE id IN (SELECT id FROM ${ns}.records WHERE expires_at <= $1::timestamptz ORDER BY expires_at LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING id`,
-          [now, limit],
+      ).rows.map(doc);
+    },
+    async listRecords({ tenantId, limit }) {
+      text(tenantId);
+      return (
+        await client.query<Row>(
+          `SELECT document FROM ${n}.records WHERE tenant_id=$1 ORDER BY updated_at DESC,id LIMIT $2`,
+          [tenantId, limit],
         )
-      ).rows.length,
+      ).rows.map(doc);
+    },
+    put: (input) =>
+      client.transaction(async (tx) => {
+        const { record: r, fence: f, request, binding } = input;
+        await lock(tx, f);
+        const t = f.tenantId;
+        conflict(
+          !(
+            await tx.query(`SELECT 1 FROM ${n}.quarantine WHERE digest=$1`, [
+              request,
+            ])
+          ).rows.length,
+        );
+        const prior = (
+          await tx.query<{
+            record_id: string;
+            version: number;
+            binding: string;
+          }>(
+            `SELECT record_id,version,binding FROM ${n}.requests WHERE tenant_id=$1 AND request_id=$2`,
+            [t, request],
+          )
+        ).rows[0];
+        const saved = checkWrite(input, await get(tx, r.scope, r.key), prior);
+        if (saved) return saved;
+        const values = [
+          r.id,
+          r.version,
+          r.expiresAt ?? null,
+          JSON.stringify(r),
+          r.updatedAt,
+          JSON.stringify(
+            Object.fromEntries(input.subjects.map((id) => [id, true])),
+          ),
+        ];
+        if (r.version === 1) {
+          conflict(
+            (
+              await tx.query(
+                `INSERT INTO ${n}.identities(digest) VALUES($1) ON CONFLICT DO NOTHING RETURNING digest`,
+                [hash(r.id)],
+              )
+            ).rows.length,
+          );
+          await tx.query(
+            `INSERT INTO ${n}.records(id,version,expires_at,document,updated_at,authors,tenant_id,namespace,user_id,agent_id,run_id,memory_key) VALUES($1,$2,$3::text::timestamptz,$4::text::jsonb,$5::text::timestamptz,$6::text::jsonb,$7,$8,$9,$10,$11,$12)`,
+            [...values, ...parts(r.scope), r.key],
+          );
+        } else {
+          conflict(
+            (
+              await tx.query(
+                `UPDATE ${n}.records SET version=$2,expires_at=$3::text::timestamptz,document=$4::text::jsonb,updated_at=$5::text::timestamptz,authors=authors || $6::text::jsonb WHERE id=$1 AND tenant_id=$7 AND version=$8 RETURNING id`,
+                [...values, t, input.expectedVersion],
+              )
+            ).rows.length,
+          );
+          await tx.query(
+            `UPDATE ${n}.requests SET record_id=NULL,binding=NULL,version=NULL WHERE record_id=$1`,
+            [r.id],
+          );
+        }
+        await tx.query(
+          `INSERT INTO ${n}.requests(tenant_id,request_id,binding,record_id,version) VALUES($1,$2,$3,$4,$5)`,
+          [t, request, binding, r.id, r.version],
+        );
+        if (f.destination)
+          await tx.query(`${queue} VALUES($1,$2,$3,'upsert') ${merge}`, [
+            t,
+            r.id,
+            r.version,
+          ]);
+        return r;
+      }),
+    remove: (f, w) =>
+      client.transaction(async (tx) => {
+        await lock(tx, f);
+        const t = f.tenantId;
+        const [filter, params] =
+          w.kind === "key"
+            ? [
+                match + " AND memory_key=$6 AND id=$7 AND version=$8",
+                [...parts(w.scope), w.key, w.id, w.version],
+              ]
+            : w.kind === "subject"
+              ? ["tenant_id=$1 AND (user_id=$2 OR authors ? $2)", [t, w.userId]]
+              : [
+                  `id IN (SELECT id FROM ${n}.records WHERE tenant_id=$1 AND expires_at<=$2::text::timestamptz ORDER BY expires_at,id LIMIT $3)`,
+                  [t, w.now, w.limit],
+                ];
+        if (w.kind === "key") conflict(w.scope.tenantId === t);
+        const result = await tx.query<{ total: number }>(
+          `WITH gone AS (DELETE FROM ${n}.records WHERE ${filter} RETURNING tenant_id,id,version),
+ clear AS (UPDATE ${n}.requests SET record_id=NULL,binding=NULL,version=NULL WHERE record_id IN (SELECT id FROM gone))
+ ${f.destination ? ", cleanup AS (" + queue + " SELECT tenant_id,id,version+1,'remove' FROM gone WHERE true " + merge + ")" : ""}
+ SELECT count(*)::int AS total FROM gone`,
+          params,
+        );
+        const total = result.rows[0]!.total;
+        if (w.kind === "key") conflict(total === 1);
+        if (total || w.kind === "subject")
+          await tx.query(
+            `UPDATE ${n}.policies SET generation=generation+1 WHERE tenant_id=$1`,
+            [t],
+          );
+        return total;
+      }),
+    async pending(t) {
+      return (
+        await client.query<{ count: number }>(
+          `SELECT count(*)::int AS count FROM ${n}.outbox WHERE tenant_id=$1`,
+          [t],
+        )
+      ).rows[0]!.count;
+    },
+    async jobs(t, count) {
+      return (
+        await client.query<AgentMemoryIndexJob>(
+          `SELECT tenant_id AS "tenantId",id,version,operation FROM ${n}.outbox WHERE tenant_id=$1 ORDER BY queued_at,id LIMIT $2`,
+          [t, count],
+        )
+      ).rows;
+    },
+    async finish(j, ok) {
+      await client.query(
+        `${ok ? "DELETE FROM " + n + ".outbox" : "UPDATE " + n + ".outbox SET queued_at=clock_timestamp()"} WHERE tenant_id=$1 AND id=$2 AND version=$3`,
+        [j.tenantId, j.id, j.version],
+      );
+    },
   };
 };

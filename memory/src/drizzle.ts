@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, lte, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import {
   customType,
   index,
@@ -22,27 +22,18 @@ const portableJsonb = customType<{ data: unknown; driverData: unknown }>({
     typeof value === "string" ? JSON.parse(value) : value,
   toDriver: (value) => JSON.stringify(value),
 });
-const encodedJsonb = <Value>(value: Value) =>
-  sql<Value>`${JSON.stringify(value)}::text::jsonb`;
-
-const namespaceOf = (value: string) => {
-  if (!/^[a-z_][a-z0-9_]*$/i.test(value))
-    throw new Error("Invalid SQL namespace");
-  return value;
-};
-const scopeParts = (scope: AgentMemoryScope) => ({
-  agentId: scope.agentId ?? "",
-  namespace: scope.namespace,
-  runId: scope.runId ?? "",
-  tenantId: scope.tenantId,
-  userId: scope.userId ?? "",
-});
-
-export const agentMemoryDrizzleSchema = (namespace = "agent_memory") => {
+import {
+  createPostgresAgentMemoryStore,
+  namespaceOf,
+  type AgentMemorySqlTransaction,
+} from "./postgres";
+import { primaryKey } from "drizzle-orm/pg-core";
+export const agentMemoryDrizzleSchema = (namespace = "agent_memory_v3") => {
   const schema = pgSchema(namespaceOf(namespace));
   const records = schema.table(
     "records",
     {
+      authors: portableJsonb().notNull(),
       agent_id: text().notNull().default(""),
       document: portableJsonb().$type<StoredAgentMemoryRecord>().notNull(),
       expires_at: timestamp({ mode: "date", withTimezone: true }),
@@ -70,178 +61,72 @@ export const agentMemoryDrizzleSchema = (namespace = "agent_memory") => {
       index("agent_memory_subject_idx").on(table.tenant_id, table.user_id),
     ],
   );
-  const requests = schema.table("requests", {
-    created_at: timestamp({ mode: "date", withTimezone: true })
-      .notNull()
-      .defaultNow(),
-    record_id: text()
-      .notNull()
-      .references(() => records.id, { onDelete: "cascade" }),
-    request_id: text().primaryKey(),
+  const requests = schema.table(
+    "requests",
+    {
+      tenant_id: text().notNull(),
+      request_id: text().notNull(),
+      binding: text(),
+      record_id: text(),
+      version: integer(),
+    },
+    (t) => [
+      primaryKey({ columns: [t.tenant_id, t.request_id] }),
+      index("memory_request_record_idx").on(t.record_id),
+    ],
+  );
+  const policies = schema.table("policies", {
+    tenant_id: text().primaryKey(),
+    epoch: text().notNull(),
+    destination: text().notNull(),
+    generation: integer().notNull().default(0),
   });
-
-  return { records, requests };
+  const outbox = schema.table(
+    "outbox",
+    {
+      tenant_id: text().notNull(),
+      id: text().primaryKey(),
+      version: integer().notNull(),
+      operation: text().notNull(),
+      queued_at: timestamp({ mode: "date", withTimezone: true })
+        .notNull()
+        .default(sql`clock_timestamp()`),
+    },
+    (t) => [index("memory_outbox_idx").on(t.tenant_id, t.queued_at)],
+  );
+  const identities = schema.table("identities", {
+    digest: text().primaryKey(),
+  });
+  const quarantine = schema.table("quarantine", {
+    digest: text().primaryKey(),
+  });
+  return { records, requests, policies, outbox, identities, quarantine };
 };
-
+// Only internal SQL templates become raw fragments. All values stay bound.
+function bridge(db: Pick<AnyPgDatabase, "execute">): AgentMemorySqlTransaction {
+  return {
+    async query<Row>(query: string, params: readonly unknown[] = []) {
+      const stmt = sql.empty();
+      for (const part of query.split(/(\$\d+)/)) {
+        if (/^\$\d+$/.test(part))
+          stmt.append(sql`${params[Number(part.slice(1)) - 1]}`);
+        else stmt.append(sql.raw(part));
+      }
+      const result = (await db.execute(stmt)) as unknown as
+        | Row[]
+        | { rows: Row[] };
+      return { rows: Array.isArray(result) ? result : result.rows };
+    },
+  };
+}
 export const createDrizzleAgentMemoryStore = <DB extends AnyPgDatabase>(
   db: DB,
   options: { namespace?: string } = {},
-): AgentMemoryStore => {
-  const { records, requests } = agentMemoryDrizzleSchema(options.namespace);
-  const conditions = (scope: AgentMemoryScope) => {
-    const parts = scopeParts(scope);
-    return and(
-      eq(records.tenant_id, parts.tenantId),
-      eq(records.namespace, parts.namespace),
-      eq(records.user_id, parts.userId),
-      eq(records.agent_id, parts.agentId),
-      eq(records.run_id, parts.runId),
-    );
-  };
-
-  return {
-    delete: async (scope, key) =>
-      (
-        await db
-          .delete(records)
-          .where(and(conditions(scope), eq(records.memory_key, key)))
-          .returning({ id: records.id })
-      ).length === 1,
-    eraseSubject: async ({ tenantId, userId }) => {
-      const candidates = await db
-        .select({
-          createdBy: records.document,
-          id: records.id,
-          userId: records.user_id,
-        })
-        .from(records)
-        .where(eq(records.tenant_id, tenantId));
-      const ids = candidates
-        .filter(
-          (row) =>
-            row.userId === userId || row.createdBy.createdBy.userId === userId,
-        )
-        .map(({ id }) => id);
-      if (ids.length === 0) return 0;
-      return (
-        await db
-          .delete(records)
-          .where(inArray(records.id, ids))
-          .returning({ id: records.id })
-      ).length;
+): AgentMemoryStore =>
+  createPostgresAgentMemoryStore({
+    schema: options.namespace,
+    client: {
+      ...bridge(db),
+      transaction: (fn) => db.transaction((tx) => fn(bridge(tx))),
     },
-    get: async (scope, key) =>
-      (
-        await db
-          .select({ document: records.document })
-          .from(records)
-          .where(and(conditions(scope), eq(records.memory_key, key)))
-          .limit(1)
-      )[0]?.document,
-    getByIds: async (ids) =>
-      ids.length === 0
-        ? []
-        : (
-            await db
-              .select({ document: records.document })
-              .from(records)
-              .where(inArray(records.id, [...ids]))
-          ).map(({ document }) => document),
-    list: async (scope, limit) =>
-      (
-        await db
-          .select({ document: records.document })
-          .from(records)
-          .where(conditions(scope))
-          .orderBy(desc(records.updated_at))
-          .limit(limit)
-      ).map(({ document }) => document),
-    listRecords: async ({ tenantId, limit }) =>
-      (
-        await db
-          .select({ document: records.document })
-          .from(records)
-          .where(tenantId ? eq(records.tenant_id, tenantId) : undefined)
-          .orderBy(desc(records.updated_at))
-          .limit(Math.max(1, Math.min(limit, 200)))
-      ).map(({ document }) => document),
-    prune: (now, limit) =>
-      db.transaction(async (transaction) => {
-        const expired = await transaction
-          .select({ id: records.id })
-          .from(records)
-          .where(lte(records.expires_at, new Date(now)))
-          .orderBy(records.expires_at)
-          .limit(limit)
-          .for("update", { skipLocked: true });
-        if (expired.length === 0) return 0;
-        return (
-          await transaction
-            .delete(records)
-            .where(
-              inArray(
-                records.id,
-                expired.map(({ id }) => id),
-              ),
-            )
-            .returning({ id: records.id })
-        ).length;
-      }),
-    put: ({ record, requestId, expectedVersion }) =>
-      db.transaction(async (transaction) => {
-        await transaction.execute(
-          sql`select pg_advisory_xact_lock(hashtextextended(${requestId}, 0))`,
-        );
-        const [prior] = await transaction
-          .select({ document: records.document })
-          .from(requests)
-          .innerJoin(records, eq(records.id, requests.record_id))
-          .where(eq(requests.request_id, requestId))
-          .limit(1);
-        if (prior) return prior.document;
-        const parts = scopeParts(record.scope);
-        const values = {
-          agent_id: parts.agentId,
-          document: encodedJsonb(record),
-          expires_at: record.expiresAt ? new Date(record.expiresAt) : null,
-          id: record.id,
-          memory_key: record.key,
-          namespace: parts.namespace,
-          run_id: parts.runId,
-          tenant_id: parts.tenantId,
-          updated_at: new Date(record.updatedAt),
-          user_id: parts.userId,
-          version: record.version,
-        };
-        const saved =
-          expectedVersion === undefined
-            ? await transaction
-                .insert(records)
-                .values(values)
-                .returning({ document: records.document })
-            : await transaction
-                .update(records)
-                .set({
-                  document: encodedJsonb(record),
-                  expires_at: values.expires_at,
-                  updated_at: values.updated_at,
-                  version: record.version,
-                })
-                .where(
-                  and(
-                    conditions(record.scope),
-                    eq(records.memory_key, record.key),
-                    eq(records.version, expectedVersion),
-                  ),
-                )
-                .returning({ document: records.document });
-        const document = saved[0]?.document;
-        if (!document) throw new Error("Agent memory version conflict");
-        await transaction.insert(requests).values({
-          record_id: document.id,
-          request_id: requestId,
-        });
-        return document;
-      }),
-  };
-};
+  });

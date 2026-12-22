@@ -5,6 +5,30 @@
 		{
 			"changes": [
 				{
+					"kind": "breaking",
+					"migration": {
+						"instruction": "Follow the 0.3 offline migration guide. Quarantine prior requests, verify every imported subject, use a fresh epoch and rebuild the search index.",
+						"manual": true
+					},
+					"summary": "Bind memory to verified ownership, exact retries, scoped erasure and a versioned index outbox.",
+					"symbols": [
+						"createAgentMemory",
+						"AgentMemoryActor",
+						"AgentMemoryOperation",
+						"AgentMemoryAuthorizer",
+						"AgentMemoryCodec",
+						"AgentMemoryStore",
+						"AgentMemorySearchIndex",
+						"agentMemoryDrizzleSchema"
+					]
+				}
+			],
+			"date": "2026-12-22",
+			"version": "0.3.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "added",
 					"summary": "Health checks at @absolutejs/agent-memory/health, for @absolutejs/health: the memory store (a version conflict never counts), memory encryption, and the search index. createAgentMemory records each"
 				}

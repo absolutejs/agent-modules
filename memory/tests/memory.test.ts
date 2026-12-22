@@ -23,9 +23,13 @@ describe("agent memory", () => {
   test("enforces bounded retention and inventories only the actor tenant", async () => {
     const store = createMemoryAgentMemoryStore();
     const memory = createAgentMemory({
+      mode: "synthetic",
+      epoch: "test-003",
+      verifyActor: () => true,
+      authorizeAdmin: () => true,
       store,
       authorize: ({ actor, scope }) => actor.tenantId === scope.tenantId,
-      requireExpiration: true,
+
       maxTtlMs: 86_400_000,
       now: () => Date.parse("2026-07-15T00:00:00Z"),
     });
@@ -36,7 +40,7 @@ describe("agent memory", () => {
         key: "missing-expiry",
         value: true,
         provenance,
-        requestId: "missing-expiry",
+        requestId: "test-003:missing-expiry",
       }),
     ).rejects.toThrow("expiration is required");
     await memory.put({
@@ -46,7 +50,7 @@ describe("agent memory", () => {
       value: "dark",
       provenance,
       expiresAt: "2026-07-16T00:00:00Z",
-      requestId: "theme",
+      requestId: "test-003:theme",
     });
     expect(await memory.list(actor)).toHaveLength(1);
     expect(await memory.list({ ...actor, tenantId: "other" })).toHaveLength(0);
@@ -55,6 +59,10 @@ describe("agent memory", () => {
   test("scopes, encrypts, expires, authorizes, and erases provenance-bearing memory", async () => {
     let clock = Date.parse("2026-07-15T00:00:00Z");
     const memory = createAgentMemory({
+      mode: "synthetic",
+      epoch: "test-003",
+      verifyActor: () => true,
+      authorizeAdmin: () => true,
       store: createMemoryAgentMemoryStore(),
       authorize: ({ actor, scope }) => actor.tenantId === scope.tenantId,
       codec: {
@@ -62,7 +70,6 @@ describe("agent memory", () => {
         decode: async (value) => JSON.parse(atob((value as any).ciphertext)),
       },
       now: () => clock,
-      id: () => "memory-1",
     });
     const saved = await memory.put({
       actor,
@@ -71,7 +78,7 @@ describe("agent memory", () => {
       value: "dark",
       provenance,
       expiresAt: "2026-07-16T00:00:00Z",
-      requestId: "request-1",
+      requestId: "test-003:request-1",
     });
     expect(saved.provenance.taints).toEqual(["user-controlled"]);
     expect((await memory.get(actor, scope, "theme"))?.value).toBe("dark");
@@ -80,7 +87,7 @@ describe("agent memory", () => {
     ).rejects.toThrow("Cross-tenant");
     clock = Date.parse("2026-07-17T00:00:00Z");
     expect(await memory.get(actor, scope, "theme")).toBeUndefined();
-    expect(await memory.prune()).toBe(1);
+    expect((await memory.prune(actor)).removed).toBe(1);
   });
 });
 
@@ -102,13 +109,17 @@ describe("health", () => {
       key,
       value: key,
       provenance,
-      requestId: key,
+      requestId: "test-003:" + key,
     });
   const authorize = () => true;
 
   test("a version conflict is a decision; a store failing fails", async () => {
     clearAgentMemoryHealthLog();
     const memory = createAgentMemory({
+      mode: "synthetic",
+      epoch: "test-003",
+      verifyActor: () => true,
+      authorizeAdmin: () => true,
       store: createMemoryAgentMemoryStore(),
       authorize,
     });
@@ -121,12 +132,17 @@ describe("health", () => {
           key: "theme",
           value: index,
           provenance,
-          requestId: `again-${index}`,
+          requestId: `test-003:again-${index}`,
           expectedVersion: 99,
+          expectedId: "wrong",
         })
         .catch(() => undefined);
     expect((await run("agent_memory_store")).status).toBe("pass");
     const broken = createAgentMemory({
+      mode: "synthetic",
+      epoch: "test-003",
+      verifyActor: () => true,
+      authorizeAdmin: () => true,
       store: { ...createMemoryAgentMemoryStore(), get: refused },
       authorize,
     });
@@ -141,12 +157,18 @@ describe("health", () => {
   test("values that won't decrypt fail the codec", async () => {
     clearAgentMemoryHealthLog();
     const memory = createAgentMemory({
+      mode: "synthetic",
+      epoch: "test-003",
+      verifyActor: () => true,
+      authorizeAdmin: () => true,
       store: createMemoryAgentMemoryStore(),
       authorize,
       codec: { decode: refused, encode: async (value) => value },
     });
     for (const key of ["a", "b", "c"])
-      await put(memory, key).catch(() => undefined);
+      await put(memory, key)
+        .then(() => memory.get(actor, scope, key))
+        .catch(() => undefined);
     expect(await run("agent_memory_codec")).toMatchObject({
       message: expect.stringContaining("the key changed"),
       status: "fail",
@@ -156,9 +178,19 @@ describe("health", () => {
   test("a search index that keeps failing degrades search", async () => {
     clearAgentMemoryHealthLog();
     const memory = createAgentMemory({
+      mode: "synthetic",
+      epoch: "test-003",
+      verifyActor: () => true,
+      authorizeAdmin: () => true,
       store: createMemoryAgentMemoryStore(),
       authorize,
-      index: { remove: refused, search: refused, upsert: refused },
+      index: {
+        apply: refused,
+        search: refused,
+        project: () => null,
+        versioned: true,
+        destination: "test",
+      },
     });
     for (let index = 0; index < 3; index += 1)
       await memory.search(actor, scope, "theme").catch(() => undefined);
