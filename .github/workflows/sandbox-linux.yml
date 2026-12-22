@@ -31,10 +31,12 @@ jobs:
           set -eu
           test -c /dev/kvm
           sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y acl qemu-system-x86 linux-image-virtual
-          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          sudo apt-get install --no-install-recommends -y qemu-system-x86 linux-image-virtual
+          sudo udevadm settle
+          stat -c "%G %a" /dev/kvm
+          test "$(stat -c %G /dev/kvm)" = kvm
           kernel=$(find /boot -name 'vmlinuz-*' -type f | sort -V | tail -1)
           test -n "$kernel"
           sudo install -m 0444 "$kernel" "$RUNNER_TEMP/kernel"
           sha256sum "$RUNNER_TEMP/kernel"
-          SANDBOX_KERNEL="$RUNNER_TEMP/kernel" bun test tests/managed.test.ts
+          sudo -u "$(id -un)" -g kvm env SANDBOX_KERNEL="$RUNNER_TEMP/kernel" "$(command -v bun)" test tests/managed.test.ts
