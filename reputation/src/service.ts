@@ -1,147 +1,291 @@
+import type {
+  AgentReputationServiceOptions,
+  AgentReputationEvidence,
+  AgentReputationAssessment,
+  ReputationTarget,
+  ReputationReview,
+  StoredAgentReputationEvidence,
+  ReputationDecision,
+} from "./types";
 import {
   recordAgentReputationCall,
   watchAgentReputationCalls,
 } from "./healthLog";
-import type {
-  AgentReputationAssessment,
-  AgentReputationEvidence,
-  AgentReputationServiceOptions,
-} from "./types";
-
-export class AgentReputationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "AgentReputationError";
-  }
+import { isDeepStrictEqual } from "node:util";
+export class AgentReputationError extends Error {}
+export function check(v: unknown): asserts v {
+  if (!v)
+    throw new AgentReputationError(
+      "Invalid or unauthorized reputation evidence",
+    );
 }
-
-const validIdentifier = (value: string) => {
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" || url.protocol === "did:";
-  } catch {
-    return value.startsWith("urn:");
+export function text(v: unknown) {
+  check(
+    typeof v === "string" &&
+      v.trim() === v &&
+      !!v &&
+      v.length <= 256 &&
+      v.isWellFormed() &&
+      !/[\x00-\x1f]/.test(v),
+  );
+}
+export function instant(v: string) {
+  const n = Date.parse(v);
+  check(Number.isSafeInteger(n) && new Date(n).toISOString() === v);
+  return n;
+}
+const copy = structuredClone;
+export function targetOf({
+  tenantId,
+  subject,
+  descriptorDigest,
+  version,
+  scope,
+}: ReputationTarget) {
+  for (const v of [tenantId, subject, version, scope, descriptorDigest])
+    text(v);
+  check(/^sha256:[a-f0-9]{64}$/.test(descriptorDigest));
+  return { tenantId, subject, descriptorDigest, version, scope };
+}
+function validate(c: AgentReputationEvidence) {
+  const t = targetOf(c);
+  const {
+    confidence,
+    evidenceId,
+    eventId,
+    source,
+    expiresAt,
+    issuedAt,
+    issuer,
+    kind,
+    receiptDigest,
+    value,
+  } = c;
+  for (const v of [issuer, source, eventId, evidenceId, receiptDigest, kind])
+    text(v);
+  check(
+    isDeepStrictEqual(c, {
+      ...t,
+      confidence,
+      evidenceId,
+      eventId,
+      source,
+      expiresAt,
+      issuedAt,
+      issuer,
+      kind,
+      receiptDigest,
+      value,
+    }),
+  );
+  check(
+    /^sha256:[a-f0-9]{64}$/.test(receiptDigest) &&
+      Number.isFinite(value) &&
+      Math.abs(value) <= 1 &&
+      Number.isFinite(confidence) &&
+      confidence > 0 &&
+      confidence <= 1 &&
+      instant(expiresAt) > instant(issuedAt),
+  );
+}
+function reviewed(r: ReputationReview) {
+  text(r.operator);
+  text(r.reason);
+  text(r.evidence);
+}
+export function createAgentReputation(options: AgentReputationServiceOptions) {
+  const {
+    now = Date.now,
+    tenantId,
+    authorize,
+    verifyEvidence,
+    halfLifeMs = 7776000000,
+    priorStrength: prior = 2,
+    maxEvidencePerIssuer: cap = 20,
+    maxAgeMs,
+  } = options;
+  text(tenantId);
+  check(
+    typeof verifyEvidence === "function" &&
+      typeof authorize === "function" &&
+      [maxAgeMs, halfLifeMs, cap].every(
+        (x) => Number.isSafeInteger(x) && x > 0,
+      ) &&
+      cap <= 1000 &&
+      Number.isFinite(prior) &&
+      prior >= 0.1 &&
+      prior <= 1e6,
+  );
+  const weights = options.issuerWeights
+    ? new Map(Object.entries(options.issuerWeights))
+    : undefined;
+  for (const [id, w] of weights ?? []) {
+    text(id);
+    check(Number.isFinite(w) && w >= 0 && w <= 1);
   }
-};
-
-const validateEvidence = (evidence: AgentReputationEvidence) => {
-  if (!evidence.evidenceId || !evidence.scope)
-    throw new AgentReputationError("Evidence ID and scope are required");
-  if (!validIdentifier(evidence.subject) || !validIdentifier(evidence.issuer))
-    throw new AgentReputationError(
-      "Evidence subject and issuer must be stable identifiers",
-    );
-  if (
-    !Number.isFinite(evidence.value) ||
-    evidence.value < -1 ||
-    evidence.value > 1
-  )
-    throw new AgentReputationError("Evidence value must be between -1 and 1");
-  if (
-    !Number.isFinite(evidence.confidence) ||
-    evidence.confidence <= 0 ||
-    evidence.confidence > 1
-  )
-    throw new AgentReputationError(
-      "Evidence confidence must be greater than 0 and at most 1",
-    );
-  const issuedAt = Date.parse(evidence.issuedAt);
-  if (!Number.isFinite(issuedAt))
-    throw new AgentReputationError("Evidence issuedAt is invalid");
-  if (evidence.expiresAt && Date.parse(evidence.expiresAt) <= issuedAt)
-    throw new AgentReputationError("Evidence expiration must follow issuance");
-};
-
-export const createAgentReputation = (
-  options: AgentReputationServiceOptions,
-) => {
-  const now = options.now ?? Date.now;
-  // Recorded for `@absolutejs/agent-reputation/health`.
   const store = watchAgentReputationCalls("store", options.store, {
     prefix: "store.",
   });
-  const verifyEvidence = options.verifyEvidence;
-  const record = async (evidence: AgentReputationEvidence) => {
-    validateEvidence(evidence);
-    if (Date.parse(evidence.issuedAt) > now() + 300_000)
-      throw new AgentReputationError("Evidence issuance is in the future");
-    // Evidence that doesn't verify is a refusal; a verifier that throws fails.
-    const verified = verifyEvidence
-      ? await recordAgentReputationCall("verifier", "verify-evidence", () =>
-          verifyEvidence(structuredClone(evidence)),
-        )
-      : false;
-    if (!verified && options.allowUnverified !== true)
+  const time = () => {
+    const n = now();
+    check(Number.isSafeInteger(n) && n >= 0);
+    return n;
+  };
+  const fresh = (c: AgentReputationEvidence, n: number) =>
+    instant(c.issuedAt) <= n &&
+    n - instant(c.issuedAt) < maxAgeMs &&
+    instant(c.expiresAt) > n;
+  async function verify(c: AgentReputationEvidence) {
+    try {
+      return (
+        (await recordAgentReputationCall("verifier", "verify-evidence", () =>
+          verifyEvidence(copy(c)),
+        )) === true
+      );
+    } catch {
+      throw new AgentReputationError("Reputation verifier unavailable");
+    }
+  }
+  async function permit(p: Parameters<typeof authorize>[0]) {
+    check(
+      p.target.tenantId === tenantId && (await authorize(copy(p))) === true,
+    );
+  }
+  async function add(
+    raw: AgentReputationEvidence,
+    approval?: ReputationReview,
+  ) {
+    const c = copy(raw),
+      review = copy(approval);
+    validate(c);
+    if (review) reviewed(review);
+    await permit({
+      action: review ? "import" : "record",
+      target: targetOf(c),
+      claim: c,
+      review,
+    });
+    if (!(await verify(c)))
       throw new AgentReputationError(
         "Evidence could not be cryptographically verified",
       );
-    await store.put({
-      ...structuredClone(evidence),
-      recordedAt: new Date(now()).toISOString(),
-      verified,
+    const n = time();
+    check(fresh(c, n));
+    const at = new Date(n).toISOString();
+    const inserted = await store.put({
+      claim: c,
+      status: "active",
+      recordedAt: at,
+      history: review ? [{ ...review, action: "import", at }] : [],
     });
-  };
-
-  const assess = async (
-    subject: string,
-    scope: string,
-  ): Promise<AgentReputationAssessment> => {
-    if (!scope)
-      throw new AgentReputationError("A reputation scope is required");
-    const current = now();
-    const grouped = new Map<string, Awaited<ReturnType<typeof store.list>>>();
-    for (const evidence of await store.list(subject, scope)) {
-      if (
-        evidence.revokedAt ||
-        (!evidence.verified && options.allowUnverified !== true) ||
-        (evidence.expiresAt && Date.parse(evidence.expiresAt) <= current)
-      )
-        continue;
-      const issuerEvidence = grouped.get(evidence.issuer) ?? [];
-      issuerEvidence.push(evidence);
-      grouped.set(evidence.issuer, issuerEvidence);
+    if (!inserted) {
+      const old = await store.get(tenantId, c.evidenceId);
+      check(old && isDeepStrictEqual(old.claim, c));
     }
-    const selected = [...grouped.values()].flatMap((items) =>
-      items
-        .sort((left, right) => right.issuedAt.localeCompare(left.issuedAt))
-        .slice(0, options.maxEvidencePerIssuer ?? 20),
-    );
-    const halfLife = options.halfLifeMs ?? 90 * 24 * 60 * 60 * 1_000;
-    let positiveWeight = 0;
-    let negativeWeight = 0;
-    for (const evidence of selected) {
-      const age = Math.max(0, current - Date.parse(evidence.issuedAt));
-      const decay = 2 ** (-age / halfLife);
-      const issuerWeight = Math.max(
-        0,
-        Math.min(1, options.issuerWeights?.[evidence.issuer] ?? 1),
+    return inserted;
+  }
+  async function decide(
+    action: Exclude<ReputationDecision["action"], "import">,
+    id: string,
+    approval: ReputationReview,
+  ) {
+    text(id);
+    const review = copy(approval);
+    reviewed(review);
+    const row = await store.get(tenantId, id);
+    check(row && row.claim.evidenceId === id);
+    const c = row.claim,
+      revision = row.history.length;
+    validate(c);
+    check(revision < 100);
+    await permit({ action, target: targetOf(c), claim: c, review, revision });
+    if (action === "restore") {
+      check(row.status !== "active" && (await verify(c)) && fresh(c, time()));
+      row.status = "active";
+    } else {
+      check(
+        row.status !== "revoked" &&
+          (action === "revoke" || row.status === "active"),
       );
-      const weight = evidence.confidence * decay * issuerWeight;
-      positiveWeight += Math.max(0, evidence.value) * weight;
-      negativeWeight += Math.max(0, -evidence.value) * weight;
+      row.status = action === "revoke" ? "revoked" : "disputed";
     }
-    const prior = Math.max(0.1, options.priorStrength ?? 2);
-    const alpha = prior / 2 + positiveWeight;
-    const beta = prior / 2 + negativeWeight;
-    return {
-      confidence: Number(
-        (1 - prior / (prior + positiveWeight + negativeWeight)).toFixed(6),
+    row.history.push({ ...review, at: new Date(time()).toISOString(), action });
+    check(await store.update(row, revision));
+  }
+  async function assess(
+    input: Omit<ReputationTarget, "tenantId">,
+  ): Promise<AgentReputationAssessment> {
+    const target = targetOf({ ...input, tenantId });
+    await permit({ target, action: "assess" });
+    const rows = await store.list(target);
+    check(rows.length <= 10000);
+    const live: AgentReputationEvidence[] = [];
+    for (const row of rows) {
+      const c = row.claim;
+      validate(c);
+      check(isDeepStrictEqual(targetOf(c), target));
+      check(["active", "revoked", "disputed"].includes(row.status));
+      if (row.status === "active" && fresh(c, time()) && (await verify(c)))
+        live.push(c);
+    }
+    // A concurrent dispute, revocation or new rating invalidates the assessment.
+    const order = (
+      a: StoredAgentReputationEvidence,
+      b: StoredAgentReputationEvidence,
+    ) =>
+      a.claim.evidenceId < b.claim.evidenceId
+        ? -1
+        : a.claim.evidenceId > b.claim.evidenceId
+          ? 1
+          : 0;
+    check(
+      isDeepStrictEqual(
+        rows.sort(order),
+        (await store.list(target)).sort(order),
       ),
-      evidenceCount: selected.length,
-      generatedAt: new Date(current).toISOString(),
-      issuerCount: grouped.size,
-      negativeWeight: Number(negativeWeight.toFixed(6)),
-      positiveWeight: Number(positiveWeight.toFixed(6)),
-      score: Number(((alpha / (alpha + beta)) * 100).toFixed(4)),
-      scope,
-      subject,
+    );
+    const n = time(),
+      counts = new Map<string, number>();
+    let positiveWeight = 0,
+      negativeWeight = 0,
+      evidenceCount = 0;
+    for (const c of live.sort(
+      (a, b) => instant(b.issuedAt) - instant(a.issuedAt),
+    )) {
+      const count = counts.get(c.issuer) ?? 0;
+      if (!fresh(c, n) || count >= cap) continue;
+      const w =
+        (weights ? (weights.get(c.issuer) ?? 0) : 1) *
+        c.confidence *
+        2 ** (-(n - instant(c.issuedAt)) / halfLifeMs);
+      if (!w) continue;
+      counts.set(c.issuer, count + 1);
+      evidenceCount++;
+      positiveWeight += Math.max(0, c.value) * w;
+      negativeWeight += Math.max(0, -c.value) * w;
+    }
+    const total = prior + positiveWeight + negativeWeight;
+    return {
+      ...target,
+      observations: rows.length,
+      positiveWeight,
+      negativeWeight,
+      confidence: 1 - prior / total,
+      evidenceCount,
+      issuerCount: counts.size,
+      generatedAt: new Date(n).toISOString(),
+      score: 100 * ((prior / 2 + positiveWeight) / total),
     };
-  };
-
+  }
   return {
     assess,
-    record,
-    revoke: async (evidenceId: string) =>
-      store.revoke(evidenceId, new Date(now()).toISOString()),
+    record: (c: AgentReputationEvidence) => add(c),
+    importReviewed: (c: AgentReputationEvidence, r: ReputationReview) => {
+      check(r);
+      return add(c, r);
+    },
+    revoke: (id: string, r: ReputationReview) => decide("revoke", id, r),
+    dispute: (id: string, r: ReputationReview) => decide("dispute", id, r),
+    restore: (id: string, r: ReputationReview) => decide("restore", id, r),
   };
-};
+}

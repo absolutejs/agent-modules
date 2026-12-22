@@ -234,9 +234,16 @@ describe("agent conformance runners", () => {
   test("emits a deterministic signed certification artifact", async () => {
     const report = await runCapabilityConformance(capabilityHarness);
     const certificate = await createAgentCertification({
-      subject: { name: "agent.example", version: "1.0.0" },
+      issuer: "test",
+      evidenceReference: "test-run",
+      expiresAt: "2099-01-01T00:00:00.000Z",
+      subject: {
+        descriptorDigest: "sha256:" + "0".repeat(64),
+        name: "agent.example",
+        version: "1.0.0",
+      },
       reports: [report],
-      issuedAt: "2026-07-15T00:00:00.000Z",
+
       sign: (digest) => ({ digest, kid: "release-key" }),
     });
     expect(certificate.passed).toBe(true);
@@ -379,7 +386,14 @@ test("certification fails closed before signing and evidence omits raw errors", 
     await expect(
       createAgentCertification({
         reports,
-        subject: { name: "demo", version: "1" },
+        issuer: "test",
+        evidenceReference: "test-run",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+        subject: {
+          descriptorDigest: "sha256:" + "0".repeat(64),
+          name: "demo",
+          version: "1",
+        },
         sign: () => {
           called = true;
         },
@@ -387,4 +401,48 @@ test("certification fails closed before signing and evidence omits raw errors", 
     ).rejects.toThrow();
   }
   expect(called).toBe(false);
+});
+test("certificate freshness starts with the oldest test and survives inspection", async () => {
+  const { currentAgentCertification } = await import("../src");
+  const report = await runTaskConformance(() => ({
+    create: async () => "task",
+    get: async () => true,
+    cancel: async () => true,
+  }));
+  const row = {
+    ...report,
+    observedAt: 1000,
+    results: report.results.map(({ name }) => ({ name, passed: true })),
+    passed: report.results.length,
+    failed: 0,
+  };
+  const cert = await createAgentCertification({
+    subject: {
+      name: "test",
+      version: "v1",
+      descriptorDigest: "sha256:" + "1".repeat(64),
+    },
+    issuer: "lab",
+    evidenceReference: "run-1",
+    issuedAt: new Date(2000).toISOString(),
+    expiresAt: new Date(5000).toISOString(),
+    reports: [row],
+  });
+  expect(inspectAgentConformance([row]).observedAt).toBe(1000);
+  expect(await currentAgentCertification(cert, 2000, 1001)).toBe(true);
+  expect(await currentAgentCertification(cert, 2000, 1000)).toBe(false);
+  expect(await currentAgentCertification(cert, 5000, 9000)).toBe(false);
+  for (const patch of [
+    { issuer: "other" },
+    { evidenceReference: "other" },
+    {
+      subject: {
+        ...cert.subject,
+        descriptorDigest: "sha256:" + "2".repeat(64),
+      },
+    },
+  ])
+    expect(
+      await currentAgentCertification({ ...cert, ...patch }, 2000, 2000),
+    ).toBe(false);
 });

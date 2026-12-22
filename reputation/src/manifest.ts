@@ -25,7 +25,7 @@ export const manifest = defineManifest<Record<string, never>>()({
     accent: "#eab308",
     category: "ai",
     description:
-      "Evidence-based scoped agent reputation with verified issuers, expiration, revocation, time decay, issuer caps, confidence, PostgreSQL durability, and W3C Verifiable Credentials 2.0 adapters.",
+      "Reviewed tenant and descriptor scoped reputation with source event deduplication and an optional live denial gate with verified issuers, expiration, revocation, time decay, issuer caps, confidence, PostgreSQL durability, and W3C Verifiable Credentials 2.0 adapters.",
     docsUrl: "https://github.com/absolutejs/agent-modules/tree/main/reputation",
     name: "@absolutejs/agent-reputation",
     tagline: "Trust portable evidence, not a gameable global score.",

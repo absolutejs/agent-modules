@@ -5,6 +5,38 @@
 		{
 			"changes": [
 				{
+					"kind": "breaking",
+					"migration": {
+						"instruction": "Review old ratings offline and use the new v5 tables and authorization callbacks.",
+						"manual": true
+					},
+					"summary": "Bind ratings to verified tenant events and gate execution on current evidence.",
+					"symbols": [
+						"createAgentReputation",
+						"AgentReputationEvidence",
+						"StoredAgentReputationEvidence",
+						"AgentReputationAssessment",
+						"AgentReputationStore",
+						"AgentReputationCredential",
+						"AgentReputationServiceOptions",
+						"createMemoryAgentReputationStore",
+						"AgentReputationError",
+						"createAgentReputationCredential",
+						"agentReputationPostgresSchemaSql",
+						"createPostgresAgentReputationStore",
+						"agentReputationEvidence",
+						"agentReputationDrizzleSchema",
+						"AgentReputationEvidenceInsertSchema",
+						"AgentReputationEvidenceSelectSchema"
+					]
+				}
+			],
+			"date": "2026-12-22",
+			"version": "0.5.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "added",
 					"summary": "Health checks for @absolutejs/health at @absolutejs/agent-reputation/health: the evidence store, verifyEvidence, and securing and verifying credentials. createAgentReputation and the credential helpers record their calls; evidence or a credential that doesn't verify never counts",
 					"symbols": [

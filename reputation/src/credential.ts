@@ -1,3 +1,5 @@
+import { validateAssessment } from "./gate";
+import { instant, text } from "./service";
 import type {
   AgentReputationAssessment,
   AgentReputationCredential,
@@ -11,7 +13,7 @@ export const createAgentReputationCredential = (input: {
   assessment: AgentReputationAssessment;
   id?: string;
   issuer: string;
-  validUntil?: string;
+  validUntil: string;
 }): AgentReputationCredential => ({
   "@context": [
     "https://www.w3.org/ns/credentials/v2",
@@ -25,7 +27,7 @@ export const createAgentReputationCredential = (input: {
   issuer: input.issuer,
   type: ["VerifiableCredential", "AgentReputationCredential"],
   validFrom: input.assessment.generatedAt,
-  ...(input.validUntil ? { validUntil: input.validUntil } : {}),
+  validUntil: input.validUntil,
 });
 
 export const secureAgentReputationCredential = async <Secured>(
@@ -52,17 +54,30 @@ export const verifyAgentReputationCredential = async (
     () => verify(secured),
   );
   if (!credential) return undefined;
-  const current = Date.now();
-  if (
-    credential["@context"]?.[0] !== "https://www.w3.org/ns/credentials/v2" ||
-    !credential.type?.includes("AgentReputationCredential") ||
-    credential.credentialSubject.id !== credential.credentialSubject.subject ||
-    !Number.isFinite(credential.credentialSubject.score) ||
-    credential.credentialSubject.score < 0 ||
-    credential.credentialSubject.score > 100 ||
-    Date.parse(credential.validFrom) > current ||
-    (credential.validUntil && Date.parse(credential.validUntil) <= current)
-  )
+  try {
+    const c = structuredClone(credential),
+      a = c.credentialSubject;
+    text(c.id);
+    text(c.issuer);
+    validateAssessment(a);
+    const n = Date.now();
+    if (
+      !Array.isArray(c["@context"]) ||
+      c["@context"].length !== 2 ||
+      c["@context"][0] !== "https://www.w3.org/ns/credentials/v2" ||
+      c["@context"][1] !== AGENT_REPUTATION_CONTEXT ||
+      !Array.isArray(c.type) ||
+      c.type.length !== 2 ||
+      c.type[0] !== "VerifiableCredential" ||
+      c.type[1] !== "AgentReputationCredential" ||
+      a.id !== a.subject ||
+      c.validFrom !== a.generatedAt ||
+      instant(c.validFrom) > n ||
+      instant(c.validUntil) <= n
+    )
+      return undefined;
+    return c;
+  } catch {
     return undefined;
-  return credential;
+  }
 };

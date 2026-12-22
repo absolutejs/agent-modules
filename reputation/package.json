@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/agent-reputation",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "Evidence-based scoped AI agent reputation with W3C Verifiable Credentials 2.0 adapters.",
   "type": "module",
   "license": "BUSL-1.1",

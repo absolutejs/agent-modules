@@ -2,31 +2,49 @@ import type {
   AgentReputationStore,
   StoredAgentReputationEvidence,
 } from "./types";
-
-const clone = <Value>(value: Value): Value => structuredClone(value);
-
-export const createMemoryAgentReputationStore = (): AgentReputationStore => {
-  const evidence = new Map<string, StoredAgentReputationEvidence>();
+const copy = structuredClone;
+export function createMemoryAgentReputationStore(): AgentReputationStore {
+  const rows = new Map<string, StoredAgentReputationEvidence>();
+  const key = (tenant: string, id: string) => JSON.stringify([tenant, id]);
   return {
-    get: async (id) => {
-      const found = evidence.get(id);
-      return found ? clone(found) : undefined;
+    async get(t, id) {
+      return copy(rows.get(key(t, id)));
     },
-    list: async (subject, scope) =>
-      [...evidence.values()]
-        .filter((item) => item.subject === subject && item.scope === scope)
-        .sort((left, right) => left.issuedAt.localeCompare(right.issuedAt))
-        .map(clone),
-    put: async (item) => {
-      if (evidence.has(item.evidenceId))
-        throw new Error("Agent reputation evidence already exists");
-      evidence.set(item.evidenceId, clone(item));
+    async list(target) {
+      return copy(
+        [...rows.values()]
+          .filter(
+            ({ claim: c }) =>
+              c.tenantId === target.tenantId &&
+              c.subject === target.subject &&
+              c.scope === target.scope &&
+              c.descriptorDigest === target.descriptorDigest &&
+              c.version === target.version,
+          )
+          .slice(0, 10001),
+      );
     },
-    revoke: async (id, revokedAt) => {
-      const found = evidence.get(id);
-      if (!found || found.revokedAt) return false;
-      found.revokedAt = revokedAt;
+    async put(row) {
+      const c = row.claim,
+        k = key(c.tenantId, c.evidenceId);
+      if (rows.has(k)) return false;
+      for (const { claim: r } of rows.values())
+        if (
+          r.tenantId === c.tenantId &&
+          r.subject === c.subject &&
+          (r.receiptDigest === c.receiptDigest ||
+            (r.source === c.source && r.eventId === c.eventId))
+        )
+          return false;
+      rows.set(k, copy(row));
+      return true;
+    },
+    async update(row, revision) {
+      const k = key(row.claim.tenantId, row.claim.evidenceId),
+        old = rows.get(k);
+      if (!old || old.history.length !== revision) return false;
+      rows.set(k, copy({ ...row, claim: old.claim }));
       return true;
     },
   };
-};
+}

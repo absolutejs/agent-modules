@@ -14,6 +14,13 @@ beforeEach(() => clearAgentReputationHealthLog());
 afterEach(() => clearAgentReputationHealthLog());
 
 const evidence = {
+  tenantId: "a",
+  version: "1",
+  descriptorDigest: "sha256:" + "0".repeat(64),
+  source: "receipt",
+  eventId: "1",
+  receiptDigest: "sha256:" + "1".repeat(64),
+  expiresAt: new Date(Date.now() + 60000).toISOString(),
   confidence: 1,
   evidenceId: "e-1",
   issuedAt: new Date().toISOString(),
@@ -47,6 +54,9 @@ describe("agent reputation health", () => {
 
   test("recording and assessing record the store and verifier; refusals don't count", async () => {
     const reputation = createAgentReputation({
+      tenantId: "a",
+      maxAgeMs: 60000,
+      authorize: () => true,
       store: Object.freeze(createMemoryAgentReputationStore()),
       verifyEvidence: (item) => item.evidenceId === "e-1",
     });
@@ -54,7 +64,7 @@ describe("agent reputation health", () => {
     await expect(
       reputation.record({ ...evidence, evidenceId: "e-2" }),
     ).rejects.toThrow("cryptographically verified");
-    await reputation.assess(evidence.subject, evidence.scope);
+    await reputation.assess(evidence);
     for (const name of [
       "agent_reputation_store",
       "agent_reputation_verifier",
@@ -67,7 +77,10 @@ describe("agent reputation health", () => {
 
   test("a store with missing tables fails at once", async () => {
     const reputation = createAgentReputation({
-      allowUnverified: true,
+      tenantId: "a",
+      maxAgeMs: 60000,
+      authorize: () => true,
+      verifyEvidence: () => true,
       store: {
         ...createMemoryAgentReputationStore(),
         put: async () => {

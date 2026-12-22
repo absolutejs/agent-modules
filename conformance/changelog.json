@@ -7,6 +7,48 @@
 				{
 					"kind": "breaking",
 					"migration": {
+						"instruction": "Rerun all required suites and certify with an independent evidence reference and expiry.",
+						"manual": true
+					},
+					"summary": "Bind certificate claims to the tested descriptor, issuer and original observations.",
+					"symbols": [
+						"createAgentCertification",
+						"ConformanceReport",
+						"runCapabilityConformance",
+						"runActionConformance",
+						"runTaskConformance",
+						"runEgressConformance",
+						"runExecutionConformance",
+						"runDurableExecutionBoundaryConformance",
+						"runEffectAdapterRegistryConformance",
+						"runEffectAdapterInstallationConformance",
+						"runEffectAdapterExecutionConformance",
+						"runEffectRecoveryConformance",
+						"runEffectEvidenceConformance",
+						"runEffectReconciliationRuntimeConformance",
+						"runControlConformance",
+						"runDiscoveryConformance",
+						"runDurableRuntimeConformance",
+						"runTrustConformance",
+						"runMemoryConformance",
+						"runInboxConformance",
+						"runA2aConformance",
+						"runMcpConformance",
+						"runArazzoConformance",
+						"runWebMcpConformance",
+						"AgentCertification",
+						"agentCertificationDigest"
+					]
+				}
+			],
+			"date": "2026-12-22",
+			"version": "0.17.0"
+		},
+		{
+			"changes": [
+				{
+					"kind": "breaking",
+					"migration": {
 						"instruction": "Rerun each included suite and pass complete runner reports before signing or asserting conformance.",
 						"manual": true
 					},

@@ -5,6 +5,7 @@ export type ConformanceResult = {
 };
 
 export type ConformanceReport = {
+  observedAt?: number;
   failed: number;
   passed: number;
   results: ReadonlyArray<ConformanceResult>;
@@ -67,6 +68,7 @@ const rejects = async (run: () => Promise<unknown>, expected: string) => {
 };
 
 const report = (suite: string, results: ReadonlyArray<ConformanceResult>) => ({
+  observedAt: Date.now(),
   failed: results.filter(({ passed }) => !passed).length,
   passed: results.filter(({ passed }) => passed).length,
   results,
@@ -1002,58 +1004,151 @@ export const runWebMcpConformance = async (
   ]);
 
 export type AgentCertification = {
-  subject: { name: string; version: string };
-  profile: "absolutejs-agent-first-1";
+  subject: { name: string; version: string; descriptorDigest: string };
+  issuer: string;
+  evidenceReference: string;
+  profile: "absolutejs-agent-first-2";
+  testedAt: string;
   issuedAt: string;
+  expiresAt: string;
   passed: boolean;
   reports: readonly ConformanceReport[];
   digest: string;
   proof?: unknown;
 };
-const stable = (value: unknown): string =>
-  JSON.stringify(value, (_key, item) =>
-    item && typeof item === "object" && !Array.isArray(item)
-      ? Object.fromEntries(
-          Object.entries(item).sort(([a], [b]) => a.localeCompare(b)),
-        )
-      : item,
-  );
-export const agentCertificationDigest = async ({
+type Claims = Omit<AgentCertification, "digest" | "proof">;
+const entry = (v: unknown) =>
+  typeof v === "string" &&
+  !!v.trim() &&
+  v.length <= 1024 &&
+  !/[\x00-\x1f]/.test(v);
+function instant(s: string) {
+  const n = Date.parse(s);
+  if (!Number.isSafeInteger(n) || new Date(n).toISOString() !== s)
+    throw Error("Expected UTC ISO timestamp");
+  return n;
+}
+function observation(reports: readonly ConformanceReport[], latest: number) {
+  let oldest = latest;
+  for (const { observedAt } of reports) {
+    if (
+      !Number.isSafeInteger(observedAt) ||
+      observedAt === undefined ||
+      observedAt < 0 ||
+      observedAt > latest
+    )
+      throw Error("Missing or future suite observation");
+    oldest = Math.min(oldest, observedAt);
+  }
+  return oldest;
+}
+export async function agentCertificationDigest({
   subject,
+  issuer,
+  evidenceReference,
   profile,
+  testedAt,
   issuedAt,
+  expiresAt,
   passed,
   reports,
-}: Pick<AgentCertification, "subject" | "issuedAt" | "passed" | "reports"> & {
-  profile: string;
-}) => {
-  const base = { subject, profile, issuedAt, passed, reports };
-  const digest = `sha256:${Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(stable(base)))).toString("hex")}`;
-  return digest;
-};
-export const createAgentCertification = async (input: {
-  subject: AgentCertification["subject"];
-  reports: readonly ConformanceReport[];
-  issuedAt?: string;
-  sign?: (digest: string) => unknown | Promise<unknown>;
-}): Promise<AgentCertification> => {
-  const reports = structuredClone(input.reports);
+}: Claims) {
+  const body = JSON.stringify(
+    {
+      subject,
+      issuer,
+      evidenceReference,
+      profile,
+      testedAt,
+      issuedAt,
+      expiresAt,
+      passed,
+      reports,
+    },
+    (_, v) =>
+      v && typeof v === "object" && !Array.isArray(v)
+        ? Object.fromEntries(
+            Object.keys(v)
+              .sort()
+              .map((k) => [k, v[k]]),
+          )
+        : v,
+  );
+  if (Buffer.byteLength(body) > 1048576) throw Error("Certificate too large");
+  return (
+    "sha256:" +
+    Buffer.from(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body)),
+    ).toString("hex")
+  );
+}
+function valid(c: Claims) {
+  checkedResults(c.reports);
+  if (
+    !entry(c.subject.name) ||
+    !entry(c.subject.version) ||
+    !/^sha256:[0-9a-f]{64}$/.test(c.subject.descriptorDigest) ||
+    !entry(c.issuer) ||
+    !entry(c.evidenceReference) ||
+    c.profile !== "absolutejs-agent-first-2" ||
+    c.passed !== c.reports.every((r) => r.failed === 0) ||
+    instant(c.issuedAt) >= instant(c.expiresAt) ||
+    instant(c.testedAt) !== observation(c.reports, instant(c.issuedAt))
+  )
+    throw Error("Invalid certification claims");
+}
+export async function createAgentCertification(
+  input: Pick<
+    Claims,
+    "subject" | "issuer" | "expiresAt" | "reports" | "evidenceReference"
+  > & {
+    issuedAt?: string;
+    sign?: (digest: string) => unknown | Promise<unknown>;
+  },
+): Promise<AgentCertification> {
+  const { sign, ...data } = input;
+  const reports = structuredClone(data.reports);
   checkedResults(reports);
-  const base = {
-    subject: { ...input.subject },
-    profile: "absolutejs-agent-first-1" as const,
-    issuedAt: input.issuedAt ?? new Date().toISOString(),
-    passed: reports.every(({ failed }) => failed === 0),
+  const issuedAt = data.issuedAt ?? new Date().toISOString();
+  if (instant(issuedAt) > Date.now()) throw Error("Future issuance");
+  const base: Claims = {
+    subject: structuredClone(data.subject),
+    issuer: data.issuer,
+    evidenceReference: data.evidenceReference,
+    expiresAt: data.expiresAt,
+    profile: "absolutejs-agent-first-2",
+    issuedAt,
+    testedAt: new Date(observation(reports, instant(issuedAt))).toISOString(),
+    passed: reports.every((r) => !r.failed),
     reports,
   };
+  valid(base);
   const digest = await agentCertificationDigest(base);
-  return {
-    ...base,
-    digest,
-    ...(input.sign ? { proof: await input.sign(digest) } : {}),
-  };
-};
-
+  return { ...base, digest, ...(sign ? { proof: await sign(digest) } : {}) };
+}
+/** Structural validity is separate from independent host verification. */
+export async function currentAgentCertification(
+  input: AgentCertification,
+  now: number,
+  maxAgeMs: number,
+) {
+  try {
+    const c = structuredClone(input);
+    valid(c);
+    return (
+      c.passed &&
+      Number.isSafeInteger(now) &&
+      Number.isSafeInteger(maxAgeMs) &&
+      maxAgeMs > 0 &&
+      instant(c.issuedAt) <= now &&
+      instant(c.expiresAt) > now &&
+      now - instant(c.testedAt) < maxAgeMs &&
+      c.digest === (await agentCertificationDigest(c))
+    );
+  } catch {
+    return false;
+  }
+}
 export const assertConformance = (result: ConformanceReport) => {
   checkedResults([result]);
   if (result.failed > 0) throw new ConformanceError(result);
@@ -1270,7 +1365,7 @@ export function inspectAgentConformance(
     kind: "agent-conformance",
     package: "@absolutejs/agent-conformance",
     profile,
-    observedAt: Date.now(),
+    observedAt: observation(reports, Date.now()),
     suites: Object.fromEntries(checkedResults(reports)),
   } as const;
 }
