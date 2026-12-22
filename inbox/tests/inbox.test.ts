@@ -34,12 +34,20 @@ describe("agent inbox", () => {
     const store = createMemoryAgentInboxStore();
     let handled = 0;
     const inbox = createAgentInbox({
+      mode: "synthetic",
+      actor: { tenantId: "tenant", userId: "user", agentId: "agent" },
+      verifyActor: () => true,
+      authorize: () => true,
       store,
       verifiers: {
         github: {
           id: "github-sha256",
           verify: async ({ eventId }) => ({
             valid: true,
+            eventId,
+            source: "github",
+            kind: "push",
+            stream: "main",
             tenantId: "tenant",
             payload: { eventId },
             proof: { signature: "ok" },
@@ -47,15 +55,12 @@ describe("agent inbox", () => {
         },
       },
       now: () => Date.parse("2026-07-15T00:00:00Z"),
-      id: (() => {
-        let n = 0;
-        return () => `id-${++n}`;
-      })(),
     });
     await inbox.subscribe({
       id: "sub",
       target,
       source: "github",
+      stream: "main",
       kinds: ["push"],
       maxAttempts: 3,
       messageTtlMs: 60_000,
@@ -69,8 +74,9 @@ describe("agent inbox", () => {
       body: new TextEncoder().encode("{}"),
       headers: new Headers(),
     };
-    expect(await inbox.ingest(input)).toHaveLength(1);
-    expect((await inbox.ingest(input))[0]?.id).toBe("id-1");
+    const first = await inbox.ingest(input);
+    expect(first).toHaveLength(1);
+    expect((await inbox.ingest(input))[0]?.id).toBe(first[0]?.id);
     await inbox.workOne("worker", async ({ payload }) => {
       handled++;
       expect(payload).toEqual({ eventId: "evt" });
@@ -80,6 +86,10 @@ describe("agent inbox", () => {
   test("materializes deterministic schedule occurrences once", async () => {
     const store = createMemoryAgentInboxStore();
     const inbox = createAgentInbox({
+      mode: "synthetic",
+      actor: { tenantId: "tenant", userId: "user", agentId: "agent" },
+      verifyActor: () => true,
+      authorize: () => true,
       store,
       verifiers: {},
       codec: {
@@ -88,7 +98,6 @@ describe("agent inbox", () => {
           JSON.parse(atob((value as { ciphertext: string }).ciphertext)),
       },
       now: () => Date.parse("2026-07-15T00:00:00Z"),
-      id: () => "message",
     });
     await inbox.schedule({
       id: "daily",
@@ -103,35 +112,43 @@ describe("agent inbox", () => {
       messageTtlMs: 60_000,
       createdAt: "2026-07-14T00:00:00Z",
     });
-    const [stored] = await inbox.listSchedules("tenant");
+    const [stored] = await inbox.listSchedules();
     expect(stored).not.toHaveProperty("payload");
-    expect(stored?.encodedPayload).toEqual({ ciphertext: "e30=" });
+    expect(stored).not.toHaveProperty("encodedPayload");
     expect((await inbox.tickSchedule())?.sourceEventId).toBe(
-      "daily:2026-07-15T00:00:00Z",
+      "daily:2026-07-15T00:00:00.000Z",
     );
     expect(await inbox.tickSchedule()).toBeUndefined();
   });
   test("inventories and disables tenant triggers and cancels pending messages", async () => {
     const store = createMemoryAgentInboxStore();
     const inbox = createAgentInbox({
+      mode: "synthetic",
+      actor: { tenantId: "tenant", userId: "user", agentId: "agent" },
+      verifyActor: () => true,
+      authorize: () => true,
       store,
       verifiers: {
         github: {
           id: "github-sha256",
-          verify: async () => ({
+          verify: async ({ eventId }) => ({
             valid: true,
+            eventId,
+            source: "github",
+            kind: "push",
+            stream: "main",
             tenantId: "tenant",
             payload: {},
           }),
         },
       },
       now: () => Date.parse("2026-07-15T00:00:00Z"),
-      id: () => "message",
     });
     await inbox.subscribe({
       id: "sub",
       target,
       source: "github",
+      stream: "main",
       kinds: ["push"],
       maxAttempts: 3,
       messageTtlMs: 60_000,
@@ -145,19 +162,17 @@ describe("agent inbox", () => {
       body: new TextEncoder().encode("{}"),
       headers: new Headers(),
     });
-    expect(await inbox.listSubscriptions("tenant")).toHaveLength(1);
-    expect(await inbox.listMessages("tenant")).toHaveLength(1);
+    expect(await inbox.listSubscriptions()).toHaveLength(1);
+    expect(await inbox.listMessages()).toHaveLength(1);
     expect(
       await inbox.setSubscriptionEnabled({
         id: "sub",
-        tenantId: "tenant",
+        expectedRevision: 1,
         enabled: false,
       }),
     ).toBe(true);
-    expect(
-      await inbox.cancelMessage({ id: message!.id, tenantId: "tenant" }),
-    ).toBe(true);
-    expect((await inbox.listMessages("tenant"))[0]?.status).toBe("cancelled");
+    expect((await inbox.cancelMessage(message!.id)).status).toBe("cancelled");
+    expect((await inbox.listMessages())[0]?.status).toBe("cancelled");
   });
 });
 
@@ -183,17 +198,20 @@ describe("health", () => {
     verify: AgentInboxVerifier["verify"],
     codec?: AgentInboxCodec,
   ) => {
-    let n = 0;
     const inbox = createAgentInbox({
+      mode: "synthetic",
+      actor: { tenantId: "tenant", userId: "user", agentId: "agent" },
+      verifyActor: () => true,
+      authorize: () => true,
       store: createMemoryAgentInboxStore(),
       verifiers: { github: { id: "github-sha256", verify } },
       ...(codec && { codec }),
-      id: () => `id-${++n}`,
     });
     await inbox.subscribe({
       id: "sub",
       target,
       source: "github",
+      stream: "main",
       kinds: ["push"],
       maxAttempts: 3,
       messageTtlMs: 60_000,
@@ -204,6 +222,10 @@ describe("health", () => {
   };
   const valid: AgentInboxVerifier["verify"] = async ({ eventId }) => ({
     valid: true,
+    eventId,
+    source: "github",
+    kind: "push",
+    stream: "main",
     tenantId: "tenant",
     payload: { eventId },
   });
@@ -226,13 +248,17 @@ describe("health", () => {
   test("a store that keeps failing fails, keyed by method", async () => {
     clearAgentInboxHealthLog();
     const inbox = createAgentInbox({
-      store: { ...createMemoryAgentInboxStore(), claim: refused },
+      mode: "synthetic",
+      actor: { tenantId: "tenant", userId: "user", agentId: "agent" },
+      verifyActor: () => true,
+      authorize: () => true,
+      store: { ...createMemoryAgentInboxStore(), transaction: refused },
       verifiers: {},
     });
     for (const worker of ["a", "b", "c"])
       await inbox.workOne(worker, async () => undefined).catch(() => undefined);
     expect(await run("agent_inbox_store")).toMatchObject({
-      observed: { failing: ["store.claim"] },
+      observed: { failing: ["store.transaction"] },
       status: "fail",
     });
   });

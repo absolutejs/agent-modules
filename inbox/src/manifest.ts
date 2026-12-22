@@ -24,13 +24,13 @@ export const manifest = defineManifest()({
     category: "automation",
     tagline: "Wake agents from verified events, not ambient polling.",
     description:
-      "Durable verified webhooks, event subscriptions, interval schedules, encrypted payloads, leases, retries, dead letters, and agent-runtime handoff.",
+      "Durable verified webhooks, event subscriptions, interval schedules, encrypted payloads, atomic fanout, fenced attempts, reviewed recovery, and agent-runtime handoff.",
     docsUrl: "https://github.com/absolutejs/agent-modules/tree/main/inbox",
     accent: "#06b6d4",
   },
   integration: {
     description:
-      "The host must supply durable encrypted event storage, webhook verification, subscriptions, schedules, worker leases, retry policy, and runtime handoff.",
+      "The host must supply durable transactions, actor and permission checks, protected codecs, source verification, expiry sweeps and evidence review.",
     mode: "code-first",
   },
   settings: Type.Object({}),

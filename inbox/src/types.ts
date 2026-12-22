@@ -19,136 +19,178 @@ export type AgentInboxTarget = {
   budget: AgentInboxBudget;
   goal: string;
 };
-export type AgentInboxSubscription = {
+export type AgentInboxActor = Pick<
+  AgentInboxTarget,
+  "tenantId" | "userId" | "agentId"
+>;
+type Trigger = {
   id: string;
   target: AgentInboxTarget;
   source: string;
-  kinds: string[];
-  maxAttempts: number;
-  messageTtlMs: number;
   enabled: boolean;
   createdAt: string;
+  maxAttempts: number;
+  messageTtlMs: number;
 };
+export type AgentInboxSubscription = Trigger & {
+  stream: string;
+  kinds: string[];
+};
+export type AgentScheduleInput = Trigger & {
+  payload: unknown;
+  kind: string;
+  intervalMs: number;
+  nextAt: string;
+};
+export type AgentSchedule = Omit<AgentScheduleInput, "payload">;
+export type AgentInboxStatus =
+  | "pending"
+  | "leased"
+  | "started"
+  | "review"
+  | "completed"
+  | "cancelled"
+  | "expired"
+  | "dead_letter";
 export type AgentInboxMessage = {
   id: string;
+  origin: "subscriptions" | "schedules";
   subscriptionId: string;
   target: AgentInboxTarget;
   source: string;
+  stream: string;
   sourceEventId: string;
   kind: string;
-  encodedPayload: unknown;
-  provenance: { verifiedBy: string; verifiedAt: string; proof?: unknown };
-  status: "pending" | "leased" | "completed" | "dead_letter" | "cancelled";
+  provenance: { verifiedBy: string; verifiedAt: string };
+  status: AgentInboxStatus;
   attempts: number;
   maxAttempts: number;
   notBefore: string;
-  expiresAt?: string;
-  leaseOwner?: string;
-  leaseExpiresAt?: string;
-  lastError?: string;
+  expiresAt: string;
   createdAt: string;
   updatedAt: string;
+  attemptId?: string;
+  leaseExpiresAt?: string;
+  workerId?: string;
+  cancelRequested?: boolean;
+  runId?: string;
+  cancellationForwarded?: boolean;
 };
-export type AgentSchedule = {
-  id: string;
-  target: AgentInboxTarget;
+export type AgentInboxEvent = {
   source: string;
+  eventId: string;
   kind: string;
-  encodedPayload: unknown;
-  intervalMs: number;
-  nextAt: string;
-  enabled: boolean;
-  maxAttempts: number;
-  messageTtlMs: number;
-  createdAt: string;
-};
-export type AgentScheduleInput = Omit<AgentSchedule, "encodedPayload"> & {
-  payload: unknown;
-};
-export type AgentInboxStore = {
-  saveSubscription(value: AgentInboxSubscription): Promise<void>;
-  listSubscriptions(input: {
-    tenantId: string;
-    source: string;
-    kind: string;
-  }): Promise<AgentInboxSubscription[]>;
-  listSubscriptionInventory(input: {
-    tenantId?: string;
-    limit: number;
-  }): Promise<AgentInboxSubscription[]>;
-  setSubscriptionEnabled(input: {
-    id: string;
-    tenantId: string;
-    enabled: boolean;
-  }): Promise<boolean>;
-  enqueue(value: AgentInboxMessage): Promise<AgentInboxMessage>;
-  listMessages(input: {
-    tenantId?: string;
-    status?: AgentInboxMessage["status"];
-    limit: number;
-  }): Promise<AgentInboxMessage[]>;
-  cancelMessage(input: {
-    id: string;
-    tenantId: string;
-    now: string;
-  }): Promise<boolean>;
-  claim(input: {
-    workerId: string;
-    now: string;
-    leaseExpiresAt: string;
-  }): Promise<AgentInboxMessage | undefined>;
-  complete(input: {
-    id: string;
-    workerId: string;
-    now: string;
-  }): Promise<boolean>;
-  retry(input: {
-    id: string;
-    workerId: string;
-    now: string;
-    notBefore: string;
-    error: string;
-    deadLetter: boolean;
-  }): Promise<boolean>;
-  saveSchedule(value: AgentSchedule): Promise<void>;
-  listSchedules(input: {
-    tenantId?: string;
-    limit: number;
-  }): Promise<AgentSchedule[]>;
-  setScheduleEnabled(input: {
-    id: string;
-    tenantId: string;
-    enabled: boolean;
-  }): Promise<boolean>;
-  claimDueSchedule(input: { now: string }): Promise<AgentSchedule | undefined>;
-  advanceSchedule(input: {
-    id: string;
-    expectedNextAt: string;
-    nextAt: string;
-  }): Promise<boolean>;
+  body: Uint8Array;
+  headers: Headers;
 };
 export type AgentInboxVerifier = {
   id: string;
-  verify(input: {
-    source: string;
-    eventId: string;
-    kind: string;
-    body: Uint8Array;
-    headers: Headers;
-  }): Promise<{
-    valid: boolean;
-    tenantId?: string;
-    payload?: unknown;
-    proof?: unknown;
-  }>;
+  verify(input: AgentInboxEvent): Promise<
+    | { valid: false }
+    | {
+        valid: true;
+        tenantId: string;
+        source: string;
+        stream: string;
+        eventId: string;
+        kind: string;
+        payload: unknown;
+      }
+  >;
+};
+type CodecContext = {
+  target: AgentInboxTarget;
+  messageId: string;
+  purpose: "message" | "schedule";
 };
 export type AgentInboxCodec = {
-  encode(
-    value: unknown,
-    context: { tenantId: string; messageId: string },
-  ): Promise<unknown>;
-  decode(
-    value: unknown,
-    context: { tenantId: string; messageId: string },
-  ): Promise<unknown>;
+  encode(value: unknown, context: CodecContext): Promise<unknown>;
+  decode(value: unknown, context: CodecContext): Promise<unknown>;
+};
+export type AgentInboxReview = {
+  id: string;
+  attemptId: string;
+  decision: "completed" | "no_effect";
+  evidence: string;
+  reason: string;
+  approvalId?: string;
+};
+export type AgentInboxAccess = {
+  actor: AgentInboxActor;
+  event?: { source: string; stream: string; kind: string; eventId: string };
+  operation:
+    | "subscribe"
+    | "schedule"
+    | "enable"
+    | "disable"
+    | "list"
+    | "ingest"
+    | "tick"
+    | "claim"
+    | "dispatch"
+    | "cancel"
+    | "review"
+    | "sweep"
+    | "reconcile";
+  target?: AgentInboxTarget;
+  message?: AgentInboxMessage;
+  trigger?: AgentSchedule | AgentInboxSubscription;
+  review?: AgentInboxReview;
+};
+export type AgentInboxDelivery = {
+  message: AgentInboxMessage;
+  payload: unknown;
+  signal: AbortSignal;
+};
+export type AgentInboxHandler = (input: AgentInboxDelivery) => Promise<unknown>;
+export type StoredInboxMessage = AgentInboxMessage & {
+  encodedPayload?: unknown;
+  payloadDigest?: string;
+  runtimeDigest?: string;
+  approvals?: string[];
+};
+export type InboxRows = {
+  subscriptions: AgentInboxSubscription & { revision: number };
+  schedules: AgentSchedule & { revision: number; encodedPayload: unknown };
+  messages: StoredInboxMessage;
+  events: { id: string; binding: string; ids: string[] };
+  quarantine: { id: string };
+  reviews: AgentInboxReview & { operator: AgentInboxActor; at: string };
+};
+export type InboxTable = keyof InboxRows;
+export type InboxFilter = {
+  actor?: AgentInboxActor;
+  source?: string;
+  stream?: string;
+  kind?: string;
+  enabled?: boolean;
+  status?: AgentInboxStatus;
+  due?: string;
+  recover?: string;
+  origin?: AgentInboxMessage["origin"];
+  subscriptionId?: string;
+  active?: boolean;
+};
+export type AgentInboxTransaction = {
+  get<K extends InboxTable>(
+    table: K,
+    id: string,
+  ): Promise<InboxRows[K] | undefined>;
+  list<K extends InboxTable>(
+    table: K,
+    filter: InboxFilter,
+    limit: number,
+  ): Promise<InboxRows[K][]>;
+  save<K extends InboxTable>(
+    table: K,
+    id: string,
+    row: InboxRows[K],
+  ): Promise<void>;
+};
+export type AgentInboxStore = {
+  durable: boolean;
+  transaction<T>(
+    tenantId: string,
+    work: (tx: AgentInboxTransaction) => Promise<T>,
+  ): Promise<T>;
 };
