@@ -61,13 +61,21 @@ describe("agent runtime health", () => {
 
   test("a run records the store, driver, effects, events and leases", async () => {
     const runtime = createAgentRuntime({
+      driverSpend: () => ({ kind: "no-cost" }),
       driver: scripted({
         type: "effect",
         name: "email.send",
         input: {},
         idempotencyKey: "one",
       }),
-      effects: { execute: async () => "sent" },
+      effects: {
+        durable: true,
+        cancel: async () => {},
+        lookup: async () => {
+          throw Error();
+        },
+        submit: async () => "sent",
+      },
       onEvent: () => {},
       store: Object.freeze(createMemoryAgentRuntimeStore()),
     });
@@ -88,6 +96,7 @@ describe("agent runtime health", () => {
 
   test("a deferred effect and a run out of budget don't count", async () => {
     const runtime = createAgentRuntime({
+      driverSpend: () => ({ kind: "no-cost" }),
       driver: scripted({
         type: "effect",
         name: "pay",
@@ -95,7 +104,12 @@ describe("agent runtime health", () => {
         idempotencyKey: "pay-1",
       }),
       effects: {
-        execute: async () => {
+        durable: true,
+        cancel: async () => {},
+        lookup: async () => {
+          throw Error();
+        },
+        submit: async () => {
           throw new AgentEffectDeferredError(
             new Date(Date.now() + 60_000).toISOString(),
           );
@@ -106,6 +120,7 @@ describe("agent runtime health", () => {
     await runtime.start({ actor, agent, goal: "g", input: {} });
     expect((await runtime.workOne("worker-1"))?.status).toBe("waiting");
     const broke = createAgentRuntime({
+      driverSpend: () => ({ kind: "no-cost" }),
       driver: scripted({
         type: "effect",
         name: "pay",
@@ -113,7 +128,14 @@ describe("agent runtime health", () => {
         idempotencyKey: "pay-2",
         usage: { costMicros: 100 },
       }),
-      effects: { execute: async () => undefined },
+      effects: {
+        durable: true,
+        cancel: async () => {},
+        lookup: async () => {
+          throw Error();
+        },
+        submit: async () => undefined,
+      },
       store: createMemoryAgentRuntimeStore(),
     });
     await broke.start({
@@ -133,14 +155,22 @@ describe("agent runtime health", () => {
 
   test("a failing driver fails after three in a row", async () => {
     const runtime = createAgentRuntime({
+      driverSpend: () => ({ kind: "no-cost" }),
       driver: {
         next: async () => {
           throw Object.assign(new Error("upstream"), { status: 503 });
         },
       },
-      effects: { execute: async () => undefined },
+      effects: {
+        durable: true,
+        cancel: async () => {},
+        lookup: async () => {
+          throw Error();
+        },
+        submit: async () => undefined,
+      },
       store: createMemoryAgentRuntimeStore(),
-      leaseMs: 1,
+      leaseMs: 1000,
     });
     for (let attempt = 0; attempt < 3; attempt += 1) {
       await runtime.start({ actor, agent, goal: "g", input: {} });
@@ -160,6 +190,7 @@ describe("agent runtime health", () => {
     });
     const executed: string[] = [];
     const runtime = createAgentRuntime({
+      driverSpend: () => ({ kind: "no-cost" }),
       driver: {
         next: async ({ steps }) => {
           if (steps.length > 0) return { type: "complete", output: null };
@@ -173,7 +204,12 @@ describe("agent runtime health", () => {
         },
       },
       effects: {
-        execute: async ({ idempotencyKey }) => {
+        durable: true,
+        cancel: async () => {},
+        lookup: async () => {
+          throw Error();
+        },
+        submit: async ({ idempotencyKey }) => {
           executed.push(idempotencyKey);
         },
       },
@@ -197,8 +233,16 @@ describe("agent runtime health", () => {
     const store = createMemoryAgentRuntimeStore();
     let clock = 1_000_000;
     const runtime = createAgentRuntime({
+      driverSpend: () => ({ kind: "no-cost" }),
       driver: scripted(),
-      effects: { execute: async () => undefined },
+      effects: {
+        durable: true,
+        cancel: async () => {},
+        lookup: async () => {
+          throw Error();
+        },
+        submit: async () => undefined,
+      },
       leaseMs: 1_000,
       now: () => clock,
       store,
@@ -210,7 +254,7 @@ describe("agent runtime health", () => {
       now: new Date(clock).toISOString(),
       workerId: "gone",
     });
-    await runtime.cancel(started.id);
+    await runtime.cancel(started.id, actor);
     clock += 5_000;
     expect((await runtime.workOne("worker-2"))?.status).toBe("cancelled");
   });
@@ -218,8 +262,16 @@ describe("agent runtime health", () => {
   test("backlog warns about due runs no worker takes", async () => {
     const store = createMemoryAgentRuntimeStore();
     const runtime = createAgentRuntime({
+      driverSpend: () => ({ kind: "no-cost" }),
       driver: scripted(),
-      effects: { execute: async () => undefined },
+      effects: {
+        durable: true,
+        cancel: async () => {},
+        lookup: async () => {
+          throw Error();
+        },
+        submit: async () => undefined,
+      },
       store,
     });
     await runtime.start({ actor, agent, goal: "g", input: {} });

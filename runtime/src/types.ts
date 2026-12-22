@@ -46,6 +46,7 @@ export type AgentRun = {
   usage: AgentBudgetUsage;
   version: number;
   cancelRequestedAt?: string;
+  pendingStep?: string;
   checkpoint?: unknown;
   wakeAt?: string;
   leaseOwner?: string;
@@ -59,6 +60,8 @@ export type AgentStepKind =
   | "observation"
   | "thought"
   | "message"
+  | "driver.reviewed"
+  | "driver.requested"
   | "effect.requested"
   | "effect.completed"
   | "effect.failed"
@@ -133,15 +136,31 @@ export type AgentRuntimeStore = {
   }): Promise<AgentRun | undefined>;
 };
 
-export type AgentEffectExecutor = {
-  execute(input: {
-    run: AgentRun;
-    step: AgentStep;
-    name: string;
-    payload: unknown;
-    idempotencyKey: string;
-  }): Promise<unknown>;
+export type AgentScope = Pick<AgentActor, "tenantId" | "userId">;
+export type AgentEffectRequest = {
+  signal: AbortSignal;
+
+  run: AgentRun;
+  step: AgentStep;
+  name: string;
+  payload: unknown;
+  idempotencyKey: string;
 };
+export type AgentEffectExecutor = {
+  readonly durable: true;
+  submit(input: AgentEffectRequest): Promise<unknown>;
+  /** Read confirmed output only. Defer pending work and throw on ambiguity. */
+  lookup(input: AgentEffectRequest): Promise<unknown>;
+  cancel(input: AgentEffectRequest): Promise<void>;
+};
+export class AgentEffectNotAppliedError extends Error {}
+export type AgentDriverSpend =
+  | { kind: "no-cost" }
+  | {
+      kind: "paid";
+      policy: import("@absolutejs/billing/spend").SpendPolicy;
+      mode: "managed-ai" | "direct";
+    };
 
 /** Signals that an idempotent effect was durably accepted by an external
  * executor but is not terminal yet. */
@@ -183,6 +202,7 @@ export type AgentTransition =
   | { type: "fail"; code: string; message: string; retryable?: boolean };
 
 export type AgentDriverContext = {
+  signal: AbortSignal;
   run: AgentRun;
   steps: readonly AgentStep[];
   remaining: AgentBudgetUsage;
@@ -202,15 +222,18 @@ export type AgentRuntime = {
     idempotencyKey?: string;
     parentRunId?: string;
   }): Promise<AgentRun>;
-  cancel(runId: string): Promise<AgentRun | undefined>;
-  list(input?: {
-    limit?: number;
-    status?: AgentRunStatus;
-    tenantId?: string;
-    userId?: string;
-  }): Promise<readonly AgentRun[]>;
+  cancel(runId: string, scope: AgentScope): Promise<AgentRun | undefined>;
+  list(
+    input: AgentScope & {
+      limit?: number;
+      status?: AgentRunStatus;
+      tenantId?: string;
+      userId?: string;
+    },
+  ): Promise<readonly AgentRun[]>;
   inspect(
     runId: string,
+    scope: AgentScope,
   ): Promise<{ run: AgentRun; steps: readonly AgentStep[] } | undefined>;
   workOne(workerId: string): Promise<AgentRun | undefined>;
 };

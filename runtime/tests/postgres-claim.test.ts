@@ -3,6 +3,8 @@ import { SQL } from "bun";
 import { drizzle } from "drizzle-orm/bun-sql";
 import {
   agentRuntimePostgresSchemaSql,
+  migrateAgentRunOwner,
+  type AgentRuntimeSqlClient,
   createDrizzleAgentRuntimeStore,
   createPostgresAgentRuntimeStore,
   type AgentRuntimeStore,
@@ -86,18 +88,41 @@ test.skipIf(!databaseUrl)(
           ),
         )) as Row[],
       });
-      await claimsAbandonedCancelledRun(
-        createPostgresAgentRuntimeStore({
-          client: {
-            query: (text, params) => query(sql, text, params),
-            transaction: (work) =>
-              sql.begin((tx) =>
-                work({ query: (text, params) => query(tx, text, params) }),
-              ),
-          },
-          schema: namespaces[0],
-        }),
-      );
+      const client: AgentRuntimeSqlClient = {
+        query: (text, params) => query(sql, text, params),
+        transaction: (work) =>
+          sql.begin((tx) =>
+            work({ query: (text, params) => query(tx, text, params) }),
+          ),
+      };
+      const store = createPostgresAgentRuntimeStore({
+        client,
+        schema: namespaces[0],
+      });
+      await claimsAbandonedCancelledRun(store);
+      const legacy = run("legacy", new Date().toISOString());
+      legacy.actor.userId = "";
+      await store.createRun(legacy);
+      const review = {
+        runId: "legacy",
+        version: legacy.version,
+        tenantId: "tenant",
+        userId: "verified",
+        operator: "admin",
+        evidence: "roster",
+      };
+      await expect(
+        migrateAgentRunOwner(
+          client,
+          { ...review, tenantId: "wrong" },
+          namespaces[0],
+        ),
+      ).rejects.toThrow();
+      await migrateAgentRunOwner(client, review, namespaces[0]);
+      expect((await store.getRun("legacy"))?.actor.userId).toBe("verified");
+      await expect(
+        migrateAgentRunOwner(client, review, namespaces[0]),
+      ).rejects.toThrow();
       await claimsAbandonedCancelledRun(
         createDrizzleAgentRuntimeStore(drizzle({ client: sql }), {
           namespace: namespaces[1],

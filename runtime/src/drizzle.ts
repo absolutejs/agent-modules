@@ -1,3 +1,4 @@
+import { addUsage, budgetExceeded } from "./budget";
 import { and, desc, eq, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import {
   customType,
@@ -185,7 +186,10 @@ export const createDrizzleAgentRuntimeStore = <DB extends AnyPgDatabase>(
             .where(
               or(
                 and(
-                  isNull(runs.cancel_requested_at),
+                  or(
+                    isNull(runs.cancel_requested_at),
+                    sql`${runs.document}->>'pendingStep' IS NOT NULL`,
+                  ),
                   or(
                     eq(runs.status, "queued"),
                     and(eq(runs.status, "waiting"), lte(runs.wake_at, instant)),
@@ -226,7 +230,7 @@ export const createDrizzleAgentRuntimeStore = <DB extends AnyPgDatabase>(
             eq(runs.status, "running"),
           ),
         );
-        return run
+        return run && Date.parse(run.leaseExpiresAt ?? "") > Date.parse(now)
           ? update(transaction, {
               ...run,
               leaseExpiresAt,
@@ -246,13 +250,13 @@ export const createDrizzleAgentRuntimeStore = <DB extends AnyPgDatabase>(
             eq(runs.status, "running"),
           ),
         );
-        if (!run) return undefined;
-        const keys = Object.keys(step.usage) as Array<keyof typeof step.usage>;
-        const exceeded = keys.find(
-          (key) =>
-            run.budget[key] !== undefined &&
-            run.usage[key] + step.usage[key] > (run.budget[key] ?? 0),
-        );
+        if (
+          !run ||
+          (workerId &&
+            !(Date.parse(run.leaseExpiresAt ?? "") > Date.parse(now)))
+        )
+          return undefined;
+        const exceeded = budgetExceeded(run.budget, run.usage, step.usage);
         if (exceeded) throw new Error(`Agent budget exceeded: ${exceeded}`);
         const inserted = await transaction
           .insert(steps)
@@ -268,12 +272,11 @@ export const createDrizzleAgentRuntimeStore = <DB extends AnyPgDatabase>(
           .onConflictDoNothing()
           .returning({ id: steps.id });
         if (inserted.length === 0) return undefined;
-        const usage = Object.fromEntries(
-          keys.map((key) => [key, run.usage[key] + step.usage[key]]),
-        ) as AgentRun["usage"];
+        const usage = addUsage(run.usage, step.usage);
         return update(transaction, {
           ...run,
           updatedAt: now,
+          pendingStep: step.kind.endsWith(".requested") ? step.id : undefined,
           usage,
           version: run.version + 1,
         });
@@ -298,7 +301,7 @@ export const createDrizzleAgentRuntimeStore = <DB extends AnyPgDatabase>(
             workerId ? eq(runs.lease_owner, workerId) : undefined,
           ),
         );
-        return run
+        return run && Date.parse(run.leaseExpiresAt ?? "") > Date.parse(now)
           ? update(transaction, {
               ...run,
               status,
@@ -324,10 +327,13 @@ export const createDrizzleAgentRuntimeStore = <DB extends AnyPgDatabase>(
           )
         )
           return run;
-        const canCancelImmediately = run.status !== "running";
+        if (run.cancelRequestedAt) return run;
+        const canCancelImmediately =
+          run.status !== "running" && !run.pendingStep;
         return update(transaction, {
           ...run,
           cancelRequestedAt: now,
+          ...(run.status === "waiting" ? { wakeAt: now } : {}),
           status: canCancelImmediately ? "cancelled" : run.status,
           updatedAt: now,
           version: run.version + 1,

@@ -10,6 +10,13 @@ export const zeroUsage = (): AgentBudgetUsage => ({
 });
 
 export const normalizeUsage = (value: AgentBudget = {}): AgentBudgetUsage => {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.keys(value).some((k) => !Object.hasOwn(zeroUsage(), k))
+  )
+    throw Error("Invalid budget");
   const result = { ...zeroUsage(), ...value };
   for (const [name, amount] of Object.entries(result)) {
     if (!Number.isSafeInteger(amount) || amount < 0)
@@ -21,14 +28,15 @@ export const normalizeUsage = (value: AgentBudget = {}): AgentBudgetUsage => {
 export const addUsage = (
   left: AgentBudgetUsage,
   right: AgentBudgetUsage,
-): AgentBudgetUsage => ({
-  actions: left.actions + right.actions,
-  costMicros: left.costMicros + right.costMicros,
-  inputTokens: left.inputTokens + right.inputTokens,
-  outputTokens: left.outputTokens + right.outputTokens,
-  spendMinor: left.spendMinor + right.spendMinor,
-  wallTimeMs: left.wallTimeMs + right.wallTimeMs,
-});
+): AgentBudgetUsage =>
+  normalizeUsage({
+    actions: left.actions + right.actions,
+    costMicros: left.costMicros + right.costMicros,
+    inputTokens: left.inputTokens + right.inputTokens,
+    outputTokens: left.outputTokens + right.outputTokens,
+    spendMinor: left.spendMinor + right.spendMinor,
+    wallTimeMs: left.wallTimeMs + right.wallTimeMs,
+  });
 
 export const remainingBudget = (
   budget: AgentBudget,

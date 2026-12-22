@@ -34,7 +34,7 @@ export const createMemoryAgentRuntimeStore = (): AgentRuntimeStore => {
             ((run.status === "queued" ||
               (run.status === "waiting" &&
                 Date.parse(run.wakeAt ?? "") <= timestamp)) &&
-              run.cancelRequestedAt === undefined) ||
+              (run.cancelRequestedAt === undefined || !!run.pendingStep)) ||
             // An abandoned run is claimed even when cancelled, so a worker
             // can finish the cancellation.
             (run.status === "running" &&
@@ -68,7 +68,8 @@ export const createMemoryAgentRuntimeStore = (): AgentRuntimeStore => {
         !run ||
         run.version !== expectedVersion ||
         run.leaseOwner !== workerId ||
-        run.status !== "running"
+        run.status !== "running" ||
+        !(Date.parse(run.leaseExpiresAt ?? "") > Date.parse(now))
       )
         return undefined;
       const next = {
@@ -86,13 +87,14 @@ export const createMemoryAgentRuntimeStore = (): AgentRuntimeStore => {
         !run ||
         run.version !== expectedVersion ||
         run.leaseOwner !== workerId ||
-        run.status !== "running"
+        run.status !== "running" ||
+        !(Date.parse(run.leaseExpiresAt ?? "") > Date.parse(now))
       )
         return undefined;
       const key = step.idempotencyKey
-        ? `${runId}:${step.idempotencyKey}:${step.kind}`
+        ? JSON.stringify([runId, step.idempotencyKey, step.kind])
         : undefined;
-      if (key && idempotency.has(key)) return clone(run);
+      if (key && idempotency.has(key)) return undefined;
       const exceeded = budgetExceeded(run.budget, run.usage, step.usage);
       if (exceeded) throw new Error(`Agent budget exceeded: ${exceeded}`);
       const list = steps.get(runId) ?? [];
@@ -101,6 +103,7 @@ export const createMemoryAgentRuntimeStore = (): AgentRuntimeStore => {
       if (key) idempotency.add(key);
       const next = {
         ...run,
+        pendingStep: step.kind.endsWith(".requested") ? step.id : undefined,
         usage: addUsage(run.usage, step.usage),
         version: run.version + 1,
         updatedAt: now,
@@ -123,7 +126,9 @@ export const createMemoryAgentRuntimeStore = (): AgentRuntimeStore => {
       if (
         !run ||
         run.version !== expectedVersion ||
-        (workerId && run.leaseOwner !== workerId)
+        (workerId &&
+          (run.leaseOwner !== workerId ||
+            !(Date.parse(run.leaseExpiresAt ?? "") > Date.parse(now))))
       )
         return undefined;
       const next: AgentRun = {
@@ -152,11 +157,13 @@ export const createMemoryAgentRuntimeStore = (): AgentRuntimeStore => {
         "handed_off",
       ].includes(run.status);
       if (terminal) return clone(run);
-      const canCancelImmediately = run.status !== "running";
+      if (run.cancelRequestedAt) return run;
+      const canCancelImmediately = run.status !== "running" && !run.pendingStep;
       const next: AgentRun = {
         ...run,
         status: canCancelImmediately ? "cancelled" : run.status,
         cancelRequestedAt: now,
+        ...(run.status === "waiting" ? { wakeAt: now } : {}),
         version: run.version + 1,
         updatedAt: now,
         ...(canCancelImmediately

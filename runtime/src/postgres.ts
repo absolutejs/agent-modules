@@ -1,3 +1,4 @@
+import { addUsage, budgetExceeded } from "./budget";
 import type { AgentRun, AgentRuntimeStore, AgentStep } from "./types";
 
 export type AgentRuntimeSqlResult<Row> = { rows: Row[] };
@@ -132,7 +133,7 @@ export const createPostgresAgentRuntimeStore = ({
     claimDue: async ({ workerId, now, leaseExpiresAt }) =>
       client.transaction(async (tx) => {
         const result = await tx.query<RunRow>(
-          `SELECT document FROM ${ns}.runs WHERE (cancel_requested_at IS NULL AND (status='queued' OR (status='waiting' AND wake_at <= $1::timestamptz))) OR (status='running' AND lease_expires_at <= $1::timestamptz) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1`,
+          `SELECT document FROM ${ns}.runs WHERE ((cancel_requested_at IS NULL OR document->>'pendingStep' IS NOT NULL) AND (status='queued' OR (status='waiting' AND wake_at <= $1::timestamptz))) OR (status='running' AND lease_expires_at <= $1::timestamptz) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1`,
           [now],
         );
         const run = result.rows[0]?.document;
@@ -161,7 +162,7 @@ export const createPostgresAgentRuntimeStore = ({
             [runId, expectedVersion, workerId],
           )
         ).rows[0]?.document;
-        return run
+        return run && Date.parse(run.leaseExpiresAt ?? "") > Date.parse(now)
           ? update(tx, {
               ...run,
               leaseExpiresAt,
@@ -178,13 +179,13 @@ export const createPostgresAgentRuntimeStore = ({
             [runId, expectedVersion, workerId],
           )
         ).rows[0]?.document;
-        if (!run) return undefined;
-        const keys = Object.keys(step.usage) as Array<keyof typeof step.usage>;
-        const exceeded = keys.find(
-          (key) =>
-            run.budget[key] !== undefined &&
-            run.usage[key] + step.usage[key] > (run.budget[key] ?? 0),
-        );
+        if (
+          !run ||
+          (workerId &&
+            !(Date.parse(run.leaseExpiresAt ?? "") > Date.parse(now)))
+        )
+          return undefined;
+        const exceeded = budgetExceeded(run.budget, run.usage, step.usage);
         if (exceeded) throw new Error(`Agent budget exceeded: ${exceeded}`);
         const inserted = await tx.query(
           `INSERT INTO ${ns}.steps (run_id,sequence,id,kind,idempotency_key,document,created_at) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::timestamptz) ON CONFLICT DO NOTHING RETURNING id`,
@@ -199,11 +200,10 @@ export const createPostgresAgentRuntimeStore = ({
           ],
         );
         if (!inserted.rows.length) return undefined;
-        const usage = Object.fromEntries(
-          keys.map((key) => [key, run.usage[key] + step.usage[key]]),
-        ) as AgentRun["usage"];
+        const usage = addUsage(run.usage, step.usage);
         return update(tx, {
           ...run,
+          pendingStep: step.kind.endsWith(".requested") ? step.id : undefined,
           usage,
           version: run.version + 1,
           updatedAt: now,
@@ -230,7 +230,12 @@ export const createPostgresAgentRuntimeStore = ({
             params,
           )
         ).rows[0]?.document;
-        if (!run) return undefined;
+        if (
+          !run ||
+          (workerId &&
+            !(Date.parse(run.leaseExpiresAt ?? "") > Date.parse(now)))
+        )
+          return undefined;
         return update(tx, {
           ...run,
           status,
@@ -260,11 +265,14 @@ export const createPostgresAgentRuntimeStore = ({
           )
         )
           return run;
-        const canCancelImmediately = run.status !== "running";
+        if (run.cancelRequestedAt) return run;
+        const canCancelImmediately =
+          run.status !== "running" && !run.pendingStep;
         return update(tx, {
           ...run,
           status: canCancelImmediately ? "cancelled" : run.status,
           cancelRequestedAt: now,
+          ...(run.status === "waiting" ? { wakeAt: now } : {}),
           version: run.version + 1,
           updatedAt: now,
           ...(canCancelImmediately
@@ -278,3 +286,73 @@ export const createPostgresAgentRuntimeStore = ({
       }),
   };
 };
+
+/** Run with legacy workers stopped. Ownership comes from an independently verified roster. */
+export async function migrateAgentRunOwner(
+  client: AgentRuntimeSqlClient,
+  review: {
+    runId: string;
+    version: number;
+    tenantId: string;
+    userId: string;
+    operator: string;
+    evidence: string;
+  },
+  schema = "agent_runtime",
+) {
+  const ns = safe(schema);
+  const { runId, version, tenantId, userId, operator, evidence } = review;
+  if (
+    !Number.isSafeInteger(version) ||
+    version < 0 ||
+    ![runId, tenantId, userId, operator, evidence].every(
+      (v) => typeof v === "string" && v.trim().length && v.length <= 512,
+    )
+  )
+    throw Error("Invalid run review");
+  await client.transaction(async (tx) => {
+    const run = (
+      await tx.query<RunRow>(
+        `SELECT document FROM ${ns}.runs WHERE id=$1 AND version=$2 FOR UPDATE`,
+        [runId, version],
+      )
+    ).rows[0]?.document;
+    if (
+      !run ||
+      !run.actor ||
+      run.id !== runId ||
+      run.version !== version ||
+      (run.actor.tenantId && run.actor.tenantId !== tenantId) ||
+      (run.actor.userId && run.actor.userId !== userId)
+    )
+      throw Error("Run review conflict");
+    const step = (
+      await tx.query<StepRow>(
+        `SELECT document FROM ${ns}.steps WHERE run_id=$1 ORDER BY sequence DESC LIMIT 1`,
+        [runId],
+      )
+    ).rows[0]?.document;
+    if (
+      step?.kind === "effect.requested" &&
+      ["completed", "failed", "cancelled", "handed_off"].includes(run.status)
+    )
+      throw Error("Reconcile terminal effect first");
+    await tx.query(
+      `CREATE TABLE IF NOT EXISTS ${ns}.ownership_reviews(run_id text PRIMARY KEY, operator_id text NOT NULL,evidence text NOT NULL, previous_version integer NOT NULL, tenant_id text NOT NULL,user_id text NOT NULL,reviewed_at timestamptz DEFAULT now())`,
+    );
+    await tx.query(
+      `INSERT INTO ${ns}.ownership_reviews(run_id,operator_id,evidence,previous_version,tenant_id,user_id) VALUES ($1,$2,$3,$4,$5,$6)`,
+      [runId, operator, evidence, version, tenantId, userId],
+    );
+    const next = {
+      ...run,
+      actor: { ...run.actor, tenantId, userId },
+      version: version + 1,
+      ...(step?.kind === "effect.requested" ? { pendingStep: step.id } : {}),
+    };
+    await tx.query(
+      `UPDATE ${ns}.runs SET document=$2::text::jsonb,version=version+1 WHERE id=$1`,
+      [runId, JSON.stringify(next)],
+    );
+  });
+}

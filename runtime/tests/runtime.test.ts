@@ -18,9 +18,17 @@ describe("agent runtime", () => {
   test("lists runs within an actor scope", async () => {
     const store = createMemoryAgentRuntimeStore();
     const runtime = createAgentRuntime({
+      driverSpend: () => ({ kind: "no-cost" }),
       store,
       driver: { next: async () => ({ type: "complete", output: null }) },
-      effects: { execute: async () => undefined },
+      effects: {
+        durable: true,
+        cancel: async () => {},
+        lookup: async () => {
+          throw Error();
+        },
+        submit: async () => undefined,
+      },
     });
     await runtime.start({ actor, agent, goal: "Owned", input: {} });
     await runtime.start({
@@ -29,10 +37,8 @@ describe("agent runtime", () => {
       goal: "Other tenant",
       input: {},
     });
-    expect(await runtime.list({ tenantId: actor.tenantId })).toHaveLength(1);
-    expect((await runtime.list({ tenantId: actor.tenantId }))[0]?.goal).toBe(
-      "Owned",
-    );
+    expect(await runtime.list(actor)).toHaveLength(1);
+    expect((await runtime.list(actor))[0]?.goal).toBe("Owned");
   });
 
   test("runs an idempotent effect and completes with discovery identity pinned", async () => {
@@ -49,6 +55,7 @@ describe("agent runtime", () => {
     ];
     const executed: string[] = [];
     const runtime = createAgentRuntime({
+      driverSpend: () => ({ kind: "no-cost" }),
       store,
       driver: {
         next: async () =>
@@ -59,7 +66,12 @@ describe("agent runtime", () => {
           },
       },
       effects: {
-        execute: async ({ idempotencyKey }) => {
+        durable: true,
+        cancel: async () => {},
+        lookup: async () => {
+          throw Error();
+        },
+        submit: async ({ idempotencyKey }) => {
           executed.push(idempotencyKey);
           return { delivered: true };
         },
@@ -78,7 +90,7 @@ describe("agent runtime", () => {
     expect(finished?.usage.actions).toBe(1);
     expect(executed).toEqual(["welcome"]);
     expect(
-      (await runtime.inspect(started.id))?.steps.map(({ kind }) => kind),
+      (await runtime.inspect(started.id, actor))?.steps.map(({ kind }) => kind),
     ).toEqual(["effect.requested", "effect.completed", "completed"]);
   });
 
@@ -86,6 +98,7 @@ describe("agent runtime", () => {
     const store = createMemoryAgentRuntimeStore();
     let executed = false;
     const runtime = createAgentRuntime({
+      driverSpend: () => ({ kind: "no-cost" }),
       store,
       driver: {
         next: async () => ({
@@ -97,7 +110,12 @@ describe("agent runtime", () => {
         }),
       },
       effects: {
-        execute: async () => {
+        durable: true,
+        cancel: async () => {},
+        lookup: async () => {
+          throw Error();
+        },
+        submit: async () => {
           executed = true;
         },
       },
@@ -123,10 +141,18 @@ describe("agent runtime", () => {
       { type: "complete", output: "done" },
     ];
     const runtime = createAgentRuntime({
+      driverSpend: () => ({ kind: "no-cost" }),
       store,
       now: () => clock,
       driver: { next: async () => transitions.shift()! },
-      effects: { execute: async () => undefined },
+      effects: {
+        durable: true,
+        cancel: async () => {},
+        lookup: async () => {
+          throw Error();
+        },
+        submit: async () => undefined,
+      },
     });
     await runtime.start({ actor, agent, goal: "Wait", input: {} });
     expect((await runtime.workOne("worker-1"))?.status).toBe("waiting");
@@ -139,6 +165,7 @@ describe("agent runtime", () => {
     const store = createMemoryAgentRuntimeStore();
     let calls = 0;
     const runtime = createAgentRuntime({
+      driverSpend: () => ({ kind: "no-cost" }),
       store,
       driver: {
         next: async () => {
@@ -146,10 +173,17 @@ describe("agent runtime", () => {
           return { type: "checkpoint", checkpoint: {} };
         },
       },
-      effects: { execute: async () => undefined },
+      effects: {
+        durable: true,
+        cancel: async () => {},
+        lookup: async () => {
+          throw Error();
+        },
+        submit: async () => undefined,
+      },
     });
     const run = await runtime.start({ actor, agent, goal: "Stop", input: {} });
-    expect((await runtime.cancel(run.id))?.status).toBe("cancelled");
+    expect((await runtime.cancel(run.id, actor))?.status).toBe("cancelled");
     expect(await runtime.workOne("worker-1")).toBeUndefined();
     expect(calls).toBe(0);
   });
@@ -158,11 +192,17 @@ describe("agent runtime", () => {
     const store = createMemoryAgentRuntimeStore();
     const startedAt = "2026-07-15T00:00:00.000Z";
     const runtime = createAgentRuntime({
+      driverSpend: () => ({ kind: "no-cost" }),
       store,
       now: () => Date.parse("2026-07-15T00:01:00.000Z"),
       driver: { next: async () => ({ type: "complete", output: "recovered" }) },
       effects: {
-        execute: async ({ idempotencyKey }) => ({ recovered: idempotencyKey }),
+        durable: true,
+        cancel: async () => {},
+        submit: async () => {
+          throw Error();
+        },
+        lookup: async ({ idempotencyKey }) => ({ recovered: idempotencyKey }),
       },
     });
     const run = await runtime.start({
@@ -205,7 +245,7 @@ describe("agent runtime", () => {
       "completed",
     );
     expect(
-      (await runtime.inspect(run.id))?.steps.map(({ kind }) => kind),
+      (await runtime.inspect(run.id, actor))?.steps.map(({ kind }) => kind),
     ).toEqual(["effect.requested", "effect.completed", "completed"]);
   });
 
@@ -214,6 +254,7 @@ describe("agent runtime", () => {
     let effectCalls = 0;
     const store = createMemoryAgentRuntimeStore();
     const runtime = createAgentRuntime({
+      driverSpend: () => ({ kind: "no-cost" }),
       store,
       now: () => clock,
       driver: {
@@ -228,7 +269,10 @@ describe("agent runtime", () => {
               },
       },
       effects: {
-        execute: async () => {
+        durable: true,
+        cancel: async () => {},
+        lookup: async () => ({ ok: true }),
+        submit: async () => {
           effectCalls += 1;
           if (effectCalls === 1)
             throw new AgentEffectDeferredError("2026-07-15T00:00:10.000Z");
@@ -246,14 +290,22 @@ describe("agent runtime", () => {
     clock += 10_001;
     expect((await runtime.workOne("worker-2"))?.status).toBe("completed");
     expect(
-      (await runtime.inspect(started.id))?.steps.map(({ kind }) => kind),
+      (await runtime.inspect(started.id, actor))?.steps.map(({ kind }) => kind),
     ).toEqual(["effect.requested", "effect.completed", "completed"]);
   });
 
   test("runs through an observable drainable worker", async () => {
     const runtime = createAgentRuntime({
+      driverSpend: () => ({ kind: "no-cost" }),
       driver: { next: async () => ({ output: "done", type: "complete" }) },
-      effects: { execute: async () => undefined },
+      effects: {
+        durable: true,
+        cancel: async () => {},
+        lookup: async () => {
+          throw Error();
+        },
+        submit: async () => undefined,
+      },
       store: createMemoryAgentRuntimeStore(),
     });
     await runtime.start({ actor, agent, goal: "Work", input: {} });
@@ -272,23 +324,56 @@ describe("agent runtime", () => {
 });
 
 for (const throws of [false, true]) {
- test(`cancellation during an awaited driver ${throws ? 'failure' : 'effect proposal'} finishes without starting effects`, async () => {
-  const store = createMemoryAgentRuntimeStore();
-  let enter!: () => void, release!: () => void, effects = 0;
-  const entered = new Promise<void>((resolve) => { enter=resolve; });
-  const released = new Promise<void>((resolve) => { release=resolve; });
-  const runtime = createAgentRuntime({store,
-   driver: { next: async () => {
-    enter(); await released;
-    if(throws) throw new Error('aborted provider request');
-    return {type:'effect',name:'must-not-run',input:{},idempotencyKey:'cancelled-effect'};
-   } }, effects: {execute:async () => { effects++; }}
+  test(`cancellation during an awaited driver ${throws ? "failure" : "effect proposal"} finishes without starting effects`, async () => {
+    const store = createMemoryAgentRuntimeStore();
+    let enter!: () => void,
+      release!: () => void,
+      effects = 0;
+    const entered = new Promise<void>((resolve) => {
+      enter = resolve;
+    });
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const runtime = createAgentRuntime({
+      driverSpend: () => ({ kind: "no-cost" }),
+      store,
+      driver: {
+        next: async () => {
+          enter();
+          await released;
+          if (throws) throw new Error("aborted provider request");
+          return {
+            type: "effect",
+            name: "must-not-run",
+            input: {},
+            idempotencyKey: "cancelled-effect",
+          };
+        },
+      },
+      effects: {
+        durable: true,
+        cancel: async () => {},
+        lookup: async () => {
+          throw Error();
+        },
+        submit: async () => {
+          effects++;
+        },
+      },
+    });
+    const run = await runtime.start({
+      actor,
+      agent,
+      goal: "Cancel inflight",
+      input: {},
+    });
+    const working = runtime.workOne("cancellation-worker");
+    await entered;
+    await runtime.cancel(run.id, actor);
+    release();
+    expect((await working)?.status).toBe("cancelled");
+    expect(effects).toBe(0);
+    expect((await store.listSteps(run.id)).length).toBe(0);
   });
-  const run = await runtime.start({actor,agent,goal:'Cancel inflight',input:{}});
-  const working=runtime.workOne('cancellation-worker');
-  await entered; await runtime.cancel(run.id); release();
-  expect((await working)?.status).toBe('cancelled');
-  expect(effects).toBe(0);
-  expect((await store.listSteps(run.id)).length).toBe(0);
- });
 }
