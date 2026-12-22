@@ -5,6 +5,16 @@
 		{
 			"changes": [
 				{
+					"kind": "fixed",
+					"summary": "Test compatibility with the Agency 0.9 agent stack."
+				}
+			],
+			"date": "2026-12-22",
+			"version": "0.8.1"
+		},
+		{
+			"changes": [
+				{
 					"kind": "breaking",
 					"migration": {
 						"instruction": "Supply tenantId and authorizeMutation for live actions and reconcile existing operations before cutover.",
