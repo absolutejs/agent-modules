@@ -1,5 +1,12 @@
+import {
+  valid,
+  mutate,
+  readMutation,
+  type AuthorizeMutation,
+} from "./mutations";
+export type { ControlMutation, AuthorizeMutation } from "./mutations";
 import type { AgentControlPlane } from "@absolutejs/agency";
-import { and, eq, isNull, lte, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import {
   bigint,
   customType,
@@ -7,13 +14,16 @@ import {
   text,
   type PgAsyncDatabase,
 } from "drizzle-orm/pg-core";
-import { watchOperationStore } from "./watchOperations";
 
 export * from "./console";
 export * from "./playground";
 export { watchOperationStore } from "./watchOperations";
 
-export type Operator = { id: string; scopes: readonly string[] };
+export type Operator = {
+  tenantId: string;
+  id: string;
+  scopes: readonly string[];
+};
 export type OperationRecord = {
   digest: string;
   key: string;
@@ -42,13 +52,14 @@ export const createMemoryOperationStore = (): OperationStore => {
         throw new Error("Idempotency key reused with different input");
       if (row?.response !== undefined)
         return { acquired: false, response: structuredClone(row.response) };
-      if (row && row.leaseUntil > now) return { acquired: false };
+      if (row) return { acquired: false };
       rows.set(key, { digest, key, leaseUntil: now + leaseMs });
       return { acquired: true };
     },
     complete: async (key, digest, response) => {
       const row = rows.get(key);
-      if (!row || row.digest !== digest) return false;
+      if (!row || row.response !== undefined || row.digest !== digest)
+        return false;
       rows.set(key, { ...row, response: structuredClone(response) });
       return true;
     },
@@ -92,15 +103,7 @@ export const createDrizzleOperationStore = <DB extends AnyPgDatabase>(
           lease_until: now + leaseMs,
           operation_key: key,
         })
-        .onConflictDoUpdate({
-          set: { lease_until: now + leaseMs },
-          setWhere: and(
-            eq(operations.digest, digest),
-            isNull(operations.response),
-            lte(operations.lease_until, now),
-          ),
-          target: operations.operation_key,
-        })
+        .onConflictDoNothing()
         .returning({ response: operations.response });
       if (claimed)
         return {
@@ -136,39 +139,26 @@ export const createDrizzleOperationStore = <DB extends AnyPgDatabase>(
       ).length === 1,
   };
 };
-const hash = async (value: unknown) =>
-  [
-    ...new Uint8Array(
-      await crypto.subtle.digest(
-        "SHA-256",
-        new TextEncoder().encode(JSON.stringify(value)),
-      ),
-    ),
-  ]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
 export const createAgentControlHandler =
   ({
     authorize,
     basePath = "/agent-control",
     control,
-    operations,
-    now = Date.now,
+    authorizeMutation,
   }: {
     authorize: (
       request: Request,
     ) => Promise<Operator | undefined> | Operator | undefined;
     basePath?: string;
     control: AgentControlPlane;
-    operations: OperationStore;
-    now?: () => number;
+    authorizeMutation: AuthorizeMutation;
   }) =>
   async (request: Request): Promise<Response | null> => {
-    const watched = watchOperationStore(operations);
     const url = new URL(request.url);
     if (!url.pathname.startsWith(`${basePath}/agents/`)) return null;
     const operator = await authorize(request);
-    if (!operator) return new Response("Unauthorized", { status: 401 });
+    if (!operator || !valid(operator.tenantId) || !valid(operator.id))
+      return new Response("Unauthorized", { status: 401 });
     const rest = url.pathname.slice(`${basePath}/agents/`.length).split("/");
     const agentId = decodeURIComponent(rest[0] ?? "");
     const action = rest[1];
@@ -192,59 +182,38 @@ export const createAgentControlHandler =
       request.headers.get("x-agent-control-intent") !== "mutate"
     )
       return new Response("Cross-site mutation denied", { status: 403 });
-    const raw = await request.text();
-    if (new TextEncoder().encode(raw).byteLength > 4_096)
-      return Response.json(
-        { error: "Request body is too large" },
-        { status: 413 },
-      );
-    const body = (() => {
-      try {
-        return JSON.parse(raw);
-      } catch {
-        return undefined;
-      }
-    })() as { operationId?: string; reason?: string } | undefined;
+    const body = await readMutation(request);
     if (
-      !body?.operationId ||
-      body.operationId.length > 200 ||
-      !body.reason ||
-      body.reason.length > 1_000
+      !valid(body?.operationId, 200) ||
+      !valid(body?.reason, 1000) ||
+      rest.length !== 2
     )
-      return Response.json(
-        { error: "A bounded operationId and reason are required" },
-        { status: 400 },
-      );
-    const digest = await hash({ action, agentId, reason: body.reason });
-    let claim;
-    try {
-      claim = await watched.claim(body.operationId, digest, now(), 30_000);
-    } catch (error) {
-      return Response.json(
-        { error: error instanceof Error ? error.message : "conflict" },
-        { status: 409 },
-      );
-    }
-    if (claim.response !== undefined) return Response.json(claim.response);
-    if (!claim.acquired)
-      return Response.json(
-        { error: "operation in progress" },
-        { status: 409, headers: { "retry-after": "5" } },
-      );
-    const response =
-      action === "revoke"
-        ? await control.revoke({
-            activatedBy: operator.id,
-            agentId,
-            reason: body.reason,
-          })
-        : (await control.restore(agentId),
-          { agentId, restored: true, restoredBy: operator.id });
-    if (!(await watched.complete(body.operationId, digest, response)))
-      throw new Error("Control operation completion lost");
-    return Response.json(response);
+      return new Response("Invalid operation", { status: 400 });
+    return mutate(
+      { authorize, authorizeMutation },
+      request,
+      required,
+      {
+        action,
+        target: agentId,
+        operationId: body.operationId,
+        input: { reason: body.reason },
+        operator,
+      },
+      async () => {
+        const response =
+          action === "revoke"
+            ? await control.revoke({
+                activatedBy: operator.id,
+                agentId,
+                reason: body.reason,
+              })
+            : (await control.restore(agentId),
+              { agentId, restored: true, restoredBy: operator.id });
+        return response;
+      },
+    );
   };
-
 export type ControlSqlResult<Row> = { rows: ReadonlyArray<Row> };
 export type ControlSqlClient = {
   query: <Row = Record<string, unknown>>(
@@ -267,8 +236,8 @@ export const createPostgresOperationStore = ({
   return {
     claim: async (key, digest, now, leaseMs) => {
       const result = await client.query<{ digest: string; response: unknown }>(
-        `INSERT INTO ${ns}.operations (operation_key,digest,lease_until) VALUES ($1,$2,$3) ON CONFLICT (operation_key) DO UPDATE SET lease_until=$3 WHERE ${ns}.operations.digest=$2 AND ${ns}.operations.response IS NULL AND ${ns}.operations.lease_until <= $4 RETURNING digest,response`,
-        [key, digest, now + leaseMs, now],
+        `INSERT INTO ${ns}.operations (operation_key,digest,lease_until) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING digest,response`,
+        [key, digest, now + leaseMs],
       );
       const row = result.rows[0];
       if (!row) {

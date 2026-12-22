@@ -1,6 +1,11 @@
-import type { OperationStore, Operator } from "./index";
+import {
+  readMutation,
+  valid,
+  mutate,
+  type AuthorizeMutation,
+} from "./mutations";
+import type { Operator } from "./index";
 import { watchAgentControlCalls } from "./healthLog";
-import { watchOperationStore } from "./watchOperations";
 
 export type AgentPlaygroundCatalogItem = {
   description?: string;
@@ -18,6 +23,7 @@ export type AgentPlaygroundPlan = {
   inputDigest: string;
   operation: string;
   operatorId: string;
+  tenantId: string;
   planId: string;
   spend?: { amountMinor: number; currency: string };
   status: "ready" | "approval-required" | "denied";
@@ -51,6 +57,7 @@ export type AgentPlaygroundAdapter = {
           | "inputDigest"
           | "operation"
           | "operatorId"
+          | "tenantId"
           | "planId"
         >
       >
@@ -62,9 +69,14 @@ export type AgentPlaygroundAdapter = {
         | "inputDigest"
         | "operation"
         | "operatorId"
+        | "tenantId"
         | "planId"
       >;
-  execute: (plan: AgentPlaygroundPlan, operator: Operator) => Promise<unknown>;
+  execute: (
+    plan: AgentPlaygroundPlan,
+    operator: Operator,
+    idempotencyKey: string,
+  ) => Promise<unknown>;
 };
 
 export const createMemoryAgentPlaygroundPlanStore = (
@@ -133,7 +145,7 @@ export const createAgentPlaygroundHandler = (options: {
   ) => Promise<Operator | undefined> | Operator | undefined;
   basePath?: string;
   now?: () => number;
-  operations: OperationStore;
+  authorizeMutation: AuthorizeMutation;
   plans: AgentPlaygroundPlanStore;
   planTtlMs?: number;
 }) => {
@@ -141,7 +153,7 @@ export const createAgentPlaygroundHandler = (options: {
   const now = options.now ?? Date.now;
   /* Recorded for `@absolutejs/agent-control/health`. A plan id already taken
    * is the store refusing a duplicate, not failing. */
-  const operations = watchOperationStore(options.operations);
+
   const plans = watchAgentControlCalls("playground", options.plans, {
     prefix: "plans.",
     skip: (error) =>
@@ -159,7 +171,8 @@ export const createAgentPlaygroundHandler = (options: {
     if (url.pathname !== base && !url.pathname.startsWith(`${base}/`))
       return null;
     const operator = await options.authorize(request);
-    if (!operator) return new Response("Unauthorized", { status: 401 });
+    if (!operator || !valid(operator.tenantId) || !valid(operator.id))
+      return new Response("Unauthorized", { status: 401 });
     const scope =
       request.method === "GET"
         ? "agents:read"
@@ -189,18 +202,9 @@ export const createAgentPlaygroundHandler = (options: {
     if (request.method === "POST" && url.pathname === `${base}/api/plans`) {
       if (!mutationAllowed(request, url))
         return new Response("Cross-site mutation denied", { status: 403 });
-      const raw = await request.text();
-      if (new TextEncoder().encode(raw).byteLength > 256_000)
-        return Response.json({ error: "Input is too large" }, { status: 413 });
-      let body: { agentId?: unknown; input?: unknown; operation?: unknown };
-      try {
-        body = JSON.parse(raw) as typeof body;
-      } catch {
-        return Response.json(
-          { error: "Input must be valid JSON" },
-          { status: 400 },
-        );
-      }
+      const body = await readMutation(request, 256000);
+      if (!body || typeof body !== "object")
+        return new Response("Invalid request", { status: 400 });
       const agentId = text(body.agentId, "agent id", 256);
       const operation = text(body.operation, "operation", 256);
       const inputDigest = await digest(body.input ?? null);
@@ -229,6 +233,7 @@ export const createAgentPlaygroundHandler = (options: {
         inputDigest,
         operation,
         operatorId: operator.id,
+        tenantId: operator.tenantId,
         planId: `plan_${crypto.randomUUID()}`,
         ...(proposed.spend
           ? {
@@ -270,7 +275,12 @@ export const createAgentPlaygroundHandler = (options: {
         { status: 400 },
       );
     const plan = await plans.get(decodeURIComponent(execute[1]), operator.id);
-    if (!plan)
+    if (
+      !plan ||
+      plan.operatorId !== operator.id ||
+      plan.tenantId !== operator.tenantId ||
+      plan.expiresAt <= now()
+    )
       return Response.json(
         { error: "Plan not found or expired" },
         { status: 404 },
@@ -280,35 +290,26 @@ export const createAgentPlaygroundHandler = (options: {
         { error: `Plan is ${plan.status}` },
         { status: 409 },
       );
-    const binding = await digest({
-      inputDigest: plan.inputDigest,
-      planId: plan.planId,
-    });
-    let claim;
-    try {
-      claim = await operations.claim(
-        `playground:${plan.planId}`,
-        binding,
-        now(),
-        30_000,
-      );
-    } catch (error) {
-      return Response.json(
-        { error: error instanceof Error ? error.message : "conflict" },
-        { status: 409 },
-      );
-    }
-    if (claim.response !== undefined) return Response.json(claim.response);
-    if (!claim.acquired)
-      return Response.json(
-        { error: "operation in progress" },
-        { status: 409, headers: { "retry-after": "5" } },
-      );
-    const result = await adapter.execute(structuredClone(plan), operator);
     if (
-      !(await operations.complete(`playground:${plan.planId}`, binding, result))
+      !Number.isSafeInteger(plan.expiresAt) ||
+      plan.inputDigest !== (await digest(plan.input))
     )
-      throw new Error("Playground execution completion lost");
-    return Response.json(result);
+      return new Response("Invalid plan", { status: 409 });
+    return mutate(
+      options,
+      request,
+      scope,
+      {
+        operator,
+        operationId,
+        target: plan.planId,
+        action: "execute",
+        input: plan,
+      },
+      async (key) => {
+        if (plan.expiresAt <= now()) throw Error("Expired plan");
+        return adapter.execute(structuredClone(plan), operator, key);
+      },
+    );
   };
 };

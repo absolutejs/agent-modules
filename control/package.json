@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/agent-control",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "Authenticated AI agent operator API, console, and bound plan-then-execute playground.",
   "type": "module",
   "license": "BUSL-1.1",
@@ -47,12 +47,13 @@
     "format": "prettier --write \"./**/*.{ts,json,md}\"",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
-    "build": "rm -rf dist && bun build src/index.ts src/health.ts src/manifest.ts --outdir dist --target=bun --external @absolutejs/health --external @absolutejs/agency --external '@absolutejs/agency/*' --external typebox --external 'typebox/*' --external drizzle-orm --external 'drizzle-orm/*' && tsc -p tsconfig.build.json && absolute-manifest emit",
+    "build": "rm -rf dist && bun build src/index.ts src/health.ts src/manifest.ts --outdir dist --target=bun --external @absolutejs/reliability --external @absolutejs/health --external @absolutejs/agency --external '@absolutejs/agency/*' --external typebox --external 'typebox/*' --external drizzle-orm --external 'drizzle-orm/*' && tsc -p tsconfig.build.json && absolute-manifest emit",
     "check:package": "bun run format && bun run typecheck && bun run test && bun run build && absolute-changelog check",
     "prepublishOnly": "bun run check:package"
   },
   "dependencies": {
     "@absolutejs/manifest": "^0.10.0",
+    "@absolutejs/reliability": "^0.2.3",
     "typebox": "^1.4.8"
   },
   "devDependencies": {

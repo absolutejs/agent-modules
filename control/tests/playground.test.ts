@@ -1,3 +1,4 @@
+import { grant } from "./grant";
 import { describe, expect, test } from "bun:test";
 import {
   createAgentPlaygroundHandler,
@@ -31,9 +32,10 @@ describe("agent playground", () => {
       },
       authorize: () => ({
         id: "operator",
+        tenantId: "tenant",
         scopes: ["agents:read", "agents:simulate", "agents:execute"],
       }),
-      operations: createMemoryOperationStore(),
+      authorizeMutation: grant(createMemoryOperationStore()),
       plans: createMemoryAgentPlaygroundPlanStore(),
     });
     const mutationHeaders = {
@@ -96,9 +98,10 @@ describe("agent playground", () => {
       },
       authorize: () => ({
         id: "operator",
+        tenantId: "tenant",
         scopes: ["agents:read", "agents:simulate", "agents:execute"],
       }),
-      operations: createMemoryOperationStore(),
+      authorizeMutation: grant(createMemoryOperationStore()),
       plans: createMemoryAgentPlaygroundPlanStore(),
     });
     const denied = await handler(

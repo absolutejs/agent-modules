@@ -3,17 +3,16 @@
 Authenticated web-standard operator API over `@absolutejs/agency`'s control
 plane. It inventories every registered source, activates the durable kill switch
 before cleanup, reports partial source failures, restores deliberately, and uses
-leased idempotency records so operator retries cannot change the requested input.
+scoped Reliability grants so operator retries cannot change the requested input.
 
-Agency is a required host peer (`>=0.7.1 <0.8.0`), not a bundled dependency.
+Agency is a required host peer (`>=0.8.0 <0.9.0`), not a bundled dependency.
 The operator surface must inspect and decide against the host's one durable
-Agency ledger. This package tests against exactly `0.7.1`; a new Agency minor
+Agency ledger. This package tests against exactly `0.8.0`; a new Agency minor
 requires an explicit compatibility release.
 
 Scopes are `agents:read`, `agents:revoke`, and `agents:restore`. Mutations require
 an `operationId`, bounded `reason`, same-origin `Origin` header, and
-`X-Agent-Control-Intent: mutate`; PostgreSQL operations can be safely reclaimed
-after a crashed operator process's lease expires.
+`X-Agent-Control-Intent: mutate`. Quarantine uncertain mutations after a crash.
 
 `createAgentControlConsoleHandler()` adds a dependency-free authenticated
 operator console to the same package. Its snapshot shows agent status, pending
@@ -25,7 +24,7 @@ requests, an explicit mutation-intent header, a reason, and an idempotency key.
 ```ts
 const console = createAgentControlConsoleHandler({
   authorize: verifyOperator,
-  operations: createPostgresOperationStore({ client }),
+  authorizeMutation: approveControlMutation,
   data: {
     snapshot: (operator) => loadSafeOperatorSnapshot(operator),
     decideApproval: (decision) => applyAgencyDecision(decision),
@@ -73,3 +72,30 @@ The control, console and playground handlers record their calls; nothing to
 wire. Messages carry method names and counts only, never an agent, operator,
 reason or plan. Options: `windowMs` (15 min), `failAfter` (3), `graceMs` (2
 min), `exclude`, `describe`, `group`.
+
+## Migrating to 0.8
+
+Drain the old operator API. Review unresolved operation rows, preserve
+completed decisions and reject historical keys until they are reconciled.
+Legacy stores no longer reclaim expired operations. New handlers require
+a verified operator with tenantId and id plus authorizeMutation for live
+actions. Bind a trusted Agency control plane to that tenant. Keep simulation
+side-effect free. Discard old plans and scope new ones to tenant and operator.
+
+Apply Reliability TOOL_LEDGER_SCHEMA_SQL. Return a durable createPostgresToolLedger
+with primary transactions and protected results, plus approval with tenant,
+account equal to operator id, a stable businessKey for the exact intent,
+single-use authorizationId and expiresAt in Unix milliseconds. Verify the
+operation, target and immutable input against authoritative state. Preserve
+the business key across new HTTP request IDs, especially for a plan or approval.
+A conflict may require reviewing an indeterminate ledger record. Fence the old
+worker before confirming its verified response or proving no effect and
+issuing fresh authorization. Never use the browser as the authority.
+
+Configure data.decideRun for POST /api/runs/{runId}/cancel and /resolve under
+the console base path. Require agents:cancel or agents:resolve respectively.
+The host must verify ownership, reason and evidence, recover the exact affected
+step and verified result, and reconcile Execution and Billing before reporting
+resolution. Use pending while cancellation is outstanding. The console accepts
+confirmed_succeeded, confirmed_not_applied, confirmed_compensated and
+confirmed_not_compensated. Forward the provided key to downstream systems.

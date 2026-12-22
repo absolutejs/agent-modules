@@ -1,3 +1,4 @@
+import { grant } from "./grant";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
   createAgentControlPlane,
@@ -37,12 +38,16 @@ afterEach(() => clearAgentControlHealthLog());
 
 const revoker = (operations: OperationStore) =>
   createAgentControlHandler({
-    authorize: () => ({ id: "operator", scopes: ["agents:revoke"] }),
+    authorize: () => ({
+      id: "operator",
+      tenantId: "tenant",
+      scopes: ["agents:revoke"],
+    }),
     control: createAgentControlPlane({
       sources: [],
       store: createMemoryAgentControlStore(),
     }),
-    operations,
+    authorizeMutation: grant(operations),
   });
 const revoke = (
   handler: ReturnType<typeof revoker>,
@@ -69,7 +74,12 @@ test("an operation store that keeps failing fails, keyed by method", async () =>
   const handler = revoker({ claim: refused, complete: refused });
   for (const id of ["a", "b", "c"]) await revoke(handler, id);
   expect(await run("agent_control_operations")).toMatchObject({
-    observed: { failing: ["operations.claim"] },
+    observed: {
+      failing: expect.arrayContaining([
+        "operations.claim",
+        "operations.execute",
+      ]),
+    },
     status: "fail",
   });
 });
@@ -91,16 +101,25 @@ test("a completion that lost its lease counts as a conflict", async () => {
   for (const id of ["a", "b", "c"])
     await revoke(handler, id).catch(() => undefined);
   expect(await run("agent_control_operations")).toMatchObject({
-    message: expect.stringContaining("writes keep colliding"),
+    observed: {
+      failing: expect.arrayContaining([
+        "operations.complete",
+        "operations.execute",
+      ]),
+    },
     status: "fail",
   });
 });
 
 test("console data that keeps failing degrades the console", async () => {
   const handler = createAgentControlConsoleHandler({
-    authorize: () => ({ id: "operator", scopes: ["agents:read"] }),
+    authorize: () => ({
+      id: "operator",
+      tenantId: "tenant",
+      scopes: ["agents:read"],
+    }),
     data: { decideApproval: refused, snapshot: refused },
-    operations: createMemoryOperationStore(),
+    authorizeMutation: grant(createMemoryOperationStore()),
   });
   for (let index = 0; index < 3; index += 1)
     await handler(
@@ -118,8 +137,12 @@ test("console data that keeps failing degrades the console", async () => {
 test("a playground adapter that keeps failing degrades the playground", async () => {
   const handler = createAgentPlaygroundHandler({
     adapter: { catalog: refused, execute: refused, plan: refused },
-    authorize: () => ({ id: "operator", scopes: ["agents:read"] }),
-    operations: createMemoryOperationStore(),
+    authorize: () => ({
+      id: "operator",
+      tenantId: "tenant",
+      scopes: ["agents:read"],
+    }),
+    authorizeMutation: grant(createMemoryOperationStore()),
     plans: createMemoryAgentPlaygroundPlanStore(),
   });
   for (let index = 0; index < 3; index += 1)

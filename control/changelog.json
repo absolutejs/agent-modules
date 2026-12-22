@@ -5,6 +5,32 @@
 		{
 			"changes": [
 				{
+					"kind": "breaking",
+					"migration": {
+						"instruction": "Supply tenantId and authorizeMutation for live actions and reconcile existing operations before cutover.",
+						"manual": true
+					},
+					"summary": "Gate live control actions through scoped Reliability grants and add reviewed run decisions.",
+					"symbols": [
+						"createAgentControlHandler",
+						"AgentControlConsoleData",
+						"createAgentControlConsoleHandler",
+						"AgentPlaygroundPlan",
+						"AgentPlaygroundAdapter",
+						"createAgentPlaygroundHandler",
+						"Operator",
+						"AuthorizeMutation",
+						"ControlMutation",
+						"RunDecision"
+					]
+				}
+			],
+			"date": "2026-12-22",
+			"version": "0.8.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "added",
 					"summary": "Health checks at @absolutejs/agent-control/health, for @absolutejs/health: the operation store (a reused key never counts; a completion that lost its lease does), the console's data and the playground's plans and adapter. The handlers record themselves"
 				}

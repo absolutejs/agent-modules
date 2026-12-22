@@ -1,3 +1,4 @@
+import { grant } from "./grant";
 import { expect, test } from "bun:test";
 import {
   createAgentControlPlane,
@@ -26,10 +27,11 @@ test("authenticates, kills first, revokes sources, and replays idempotently", as
   const handler = createAgentControlHandler({
     authorize: () => ({
       id: "operator",
+      tenantId: "tenant",
       scopes: ["agents:read", "agents:revoke"],
     }),
     control,
-    operations: createMemoryOperationStore(),
+    authorizeMutation: grant(createMemoryOperationStore()),
   });
   const input = { operationId: "op-1", reason: "incident" };
   const mutationHeaders = {
@@ -63,10 +65,11 @@ test("rejects cross-site or ambiguous operator mutations", async () => {
   const handler = createAgentControlHandler({
     authorize: () => ({
       id: "operator",
+      tenantId: "tenant",
       scopes: ["agents:revoke"],
     }),
     control,
-    operations: createMemoryOperationStore(),
+    authorizeMutation: grant(createMemoryOperationStore()),
   });
   const request = (headers?: Record<string, string>) =>
     handler(
