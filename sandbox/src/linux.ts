@@ -6,7 +6,7 @@ const failure = () => Error("Isolated operation failed");
 function linux() {
   if (process.platform !== "linux") throw failure();
 }
-async function command(
+export async function command(
   cmd: string[],
   signal: AbortSignal,
   ceiling: number,
@@ -54,12 +54,20 @@ async function command(
   }
 }
 
+export type WorkspaceQuota = {
+  tenantBytes?: number;
+  tenantEntries?: number;
+  runBytes?: number;
+  runEntries?: number;
+};
 export function createLinuxWorkspaceAdapter({
   root,
   helper,
+  quota,
 }: {
   root: string;
   helper: string;
+  quota?: WorkspaceQuota;
 }): AgentSandboxAdapter {
   linux();
   if (
@@ -69,6 +77,14 @@ export function createLinuxWorkspaceAdapter({
     helper.startsWith(root + "/")
   )
     throw failure();
+  const limits = quota
+    ? [
+        limit(quota.tenantEntries, 4096, 65536),
+        limit(quota.tenantBytes, 67108864, 1073741824),
+        limit(quota.runEntries, 1024, 65536),
+        limit(quota.runBytes, 16777216, 1073741824),
+      ].map(String)
+    : [];
   return builtin({
     async execute({ action: a, grant, capability: c, beforeDispatch, signal }) {
       if (a.kind !== "filesystem" || c.kind !== "filesystem") throw failure();
@@ -81,7 +97,15 @@ export function createLinuxWorkspaceAdapter({
       const data = a.data === undefined ? undefined : Buffer.from(a.data);
       await beforeDispatch();
       const { stdout } = await command(
-        [helper, root, scope, a.operation, a.path.slice(1), String(max)],
+        [
+          helper,
+          root,
+          scope,
+          a.operation,
+          a.path.slice(1),
+          String(max),
+          ...(quota ? [digest(grant.actor.tenantId).slice(7), ...limits] : []),
+        ],
         AbortSignal.any([signal, AbortSignal.timeout(10000)]),
         max,
         data,
@@ -93,11 +117,17 @@ export function createLinuxWorkspaceAdapter({
   });
 }
 const binary = "/usr/bin/docker";
-const docker = (args: string[], signal: AbortSignal, bytes = 131072) =>
+export const docker = (
+  args: string[],
+  signal: AbortSignal,
+  bytes = 131072,
+  input?: Uint8Array,
+) =>
   command(
     [binary, "--host=unix:///var/run/docker.sock", ...args],
     signal,
     bytes,
+    input,
   );
 const meta = async (args: string[], signal: AbortSignal) =>
   JSON.parse((await docker(args, signal)).stdout.toString());
@@ -108,16 +138,19 @@ export function createLinuxProcessAdapter({
   memoryMiB = 64,
   pids = 16,
   cpuMillis = 250,
+  runtime = "runc",
 }: {
   image: string;
   supervisor: string;
   memoryMiB?: number;
   pids?: number;
   cpuMillis?: number;
+  runtime?: "runc" | "runsc";
 }): AgentSandboxAdapter & { reap(): Promise<void> } {
   linux();
   if (
-    !/^[a-z0-9][a-z0-9./_-]*@sha256:[a-f0-9]{64}$/.test(image) ||
+    !(runtime === "runc" || runtime === "runsc") ||
+    !/^(?:[a-z0-9][a-z0-9./_-]*@)?sha256:[a-f0-9]{64}$/.test(image) ||
     !valid(supervisor) ||
     !/^[a-z0-9-]{1,48}$/.test(supervisor)
   )
@@ -162,26 +195,7 @@ export function createLinuxProcessAdapter({
       authorizeAgentSandboxAction(c, a);
       const timeout = limit(c.timeoutMs, 5000, 60000),
         max = limit(c.maxOutputBytes, 65536, 1048576);
-      const info = await meta(["info", "--format", "{{json .}}"], signal);
-      if (
-        info.OSType !== "linux" ||
-        info.CgroupVersion !== "2" ||
-        !info.CpuCfsQuota ||
-        !info.MemoryLimit ||
-        !info.SwapLimit ||
-        !info.PidsLimit ||
-        !info.SecurityOptions.some((x: string) => x.startsWith("name=seccomp"))
-      )
-        throw failure();
-      const config = await meta(
-        ["image", "inspect", "--format", "{{json .Config}}", image],
-        signal,
-      );
-      if (
-        Object.keys(config.Volumes ?? {}).length ||
-        config.Env?.some((v: string) => !v.startsWith("PATH="))
-      )
-        throw failure();
+      await checkDocker(image, runtime, signal);
       const name = "abs-sandbox-" + crypto.randomUUID();
       const memory = memoryMiB + "m";
       const args = [
@@ -189,6 +203,7 @@ export function createLinuxProcessAdapter({
         "--name",
         name,
         "--pull=never",
+        "--runtime=" + runtime,
         "--label",
         owner,
         "--label",
@@ -248,4 +263,36 @@ export function createLinuxProcessAdapter({
       }
     },
   });
+}
+
+export async function checkDocker(
+  image: string,
+  runtime: string,
+  signal: AbortSignal,
+) {
+  const info = await meta(["info", "--format", "{{json .}}"], signal);
+  if (
+    !Object.hasOwn(info.Runtimes ?? {}, runtime) ||
+    info.OSType !== "linux" ||
+    info.CgroupVersion !== "2" ||
+    !info.CpuCfsQuota ||
+    !info.MemoryLimit ||
+    !info.SwapLimit ||
+    !info.PidsLimit ||
+    !info.SecurityOptions.some((x: string) => x.startsWith("name=seccomp"))
+  )
+    throw failure();
+  const details = await meta(
+    ["image", "inspect", "--format", "{{json .}}", image],
+    signal,
+  );
+  if (
+    details.Os !== "linux" ||
+    details.Architecture !==
+      (process.arch === "x64" ? "amd64" : process.arch) ||
+    (image.startsWith("sha256:") && details.Id !== image) ||
+    Object.keys(details.Config.Volumes ?? {}).length ||
+    details.Config.Env?.some((v: string) => !v.startsWith("PATH="))
+  )
+    throw failure();
 }

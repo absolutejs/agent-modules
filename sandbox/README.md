@@ -78,3 +78,56 @@ const checker = createHealthChecker({
 action already running do not count. Messages carry action kinds, methods and
 counts only, never a grant, URL or credential. Options: `windowMs` (15 min),
 `failAfter` (3), `graceMs` (2 min), `exclude`, `describe`, `group`.
+
+## 0.4 migration and managed hosts
+
+Run the pinned standalone Doctor as the unprivileged supervisor. Start with
+`absolute-doctor --agent-sandbox --host --fix --dry-run`. Remove `--dry-run`
+to provision a private ~/.absolutejs-sandbox, install the verified helper,
+load the signed tagless image offline and run a disposable identity probe.
+Repeat without --fix for a live readiness check. A preview skips execution
+of the identity probe. Never run workspace code as root.
+
+```ts
+import { createManagedSandboxRuntime } from "@absolutejs/agent-sandbox";
+const runtime = await createManagedSandboxRuntime({ supervisor: "jobs-east" });
+// Use runtime.image in the verified grant. Pass runtime.adapters to
+// createAgentSandbox with the durable store and host checks above.
+// On shutdown, await runtime.close().
+```
+
+The signed x64 and arm64 Linux images accept only /usr/bin/id with -u and
+/usr/bin/text-stats with one argument, working directory /. No shell is
+included. Pin a trusted custom Docker image by repository digest for other
+tools. With backend "gvisor", Docker must have runsc installed. The default
+backend selects runc explicitly. Use a dedicated trusted host and reserve
+Docker daemon access for the supervisor. The host owns OS updates and disk
+capacity. On Ubuntu 24.04, review scripts/setup-linux.sh docker or microvm
+before running the script as administrator with --apply. It uses apt and
+leaves group membership, access control and kernel approval to operators.
+
+For x64 KVM select backend "microvm" and supply kernel { path, sha256 } for
+a reviewed Linux bzImage with built-in initramfs and serial console support.
+Run inspectSandboxHost(options, { fix: true }) before startup. Grants bind
+the signed tools and kernel digest. Each call boots QEMU with one vCPU,
+192 MiB RAM, no disk or NIC, a private serial channel, a bounded lifetime
+and no software fallback. Only the two bundled commands are supported.
+
+Start with an empty state directory under a private, supervisor-owned
+parent on local Linux storage. Migrate old files offline after verifying
+ownership and content. Never merge old flat scope directories into the
+tenant tree. The managed helper uses per-tenant locking and enforces
+logical byte and entry limits across all runs (64 MiB and 4096 by default)
+and per run (16 MiB and 1024). Directories count, including run directories
+against tenant limits. Empty directories can remain after failed writes.
+Reserve additional space for metadata and temporary writes. Keep quota
+settings identical across supervisors. Only the supervisor may write here.
+The legacy helper interface remains manual. Reissue grants after changing
+the image. Supervision limits concurrent calls to two by default, sweeps
+expired Docker containers at startup and every 30 seconds and suspends
+admission on sweep failure. Keep a stable exclusive supervisor label.
+
+Release maintainers build with Zig 0.17.1, ZIG_LIB_DIR pointing at its lib
+directory and python3 scripts/bundle.py /secure/signing-key. The detached
+Ed25519 manifests bind architecture, version, source, binary and image
+digests. Verify npm provenance and trust the pinned package before use.

@@ -31,7 +31,7 @@ export const manifest = defineManifest()({
   },
   integration: {
     description:
-      "Bind verified run ownership, protected Reliability results, revocation and Billing policies. Use Egress HTTPS, Linux workspaces and isolated Docker actions. Review uncertain actions before recovery.",
+      "Bind verified run ownership, protected Reliability results, revocation and Billing policies. Use Egress HTTPS, Linux workspaces and managed signed Linux workspaces, Docker, gVisor or KVM microVM actions. Review uncertain actions before recovery.",
     mode: "code-first",
   },
   settings: Type.Object({}),

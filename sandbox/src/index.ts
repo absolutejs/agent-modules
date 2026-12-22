@@ -5,4 +5,9 @@ export * from "./postgres";
 export * from "./broker";
 export * from "./adapters";
 export { sandboxBinding, digest as sandboxDigest } from "./binding";
-export * from "./linux";
+export {
+  createLinuxProcessAdapter,
+  createLinuxWorkspaceAdapter,
+  type WorkspaceQuota,
+} from "./linux";
+export * from "./managed";
