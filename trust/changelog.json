@@ -5,6 +5,33 @@
 		{
 			"changes": [
 				{
+					"kind": "breaking",
+					"migration": {
+						"instruction": "Reissue proofs against reviewed content, labels, sink and scope. Supply host evidence and use the returned snapshot.",
+						"manual": true
+					},
+					"summary": "Require scoped proof for privileged use and preserve data-only boundaries",
+					"symbols": [
+						"enforceAgentTrustPolicy",
+						"AgentProofVerifier",
+						"digestAgentValue",
+						"trustAgentValue",
+						"deriveAgentValue",
+						"withAgentValueDigest",
+						"sanitizeAgentValue",
+						"AGENT_INSTRUCTION_POLICY",
+						"AGENT_ACTION_POLICY",
+						"compileGuardedAgentContext",
+						"detectPromptInjection"
+					]
+				}
+			],
+			"date": "2026-12-22",
+			"version": "0.3.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "added",
 					"summary": "Health checks at @absolutejs/agent-trust/health, for @absolutejs/health: provenance proof verifiers, sanitizers (throwing or without evidence) and prompt-injection detectors, which throw rather than decide. Each records itself"
 				}

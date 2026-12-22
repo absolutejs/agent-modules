@@ -30,7 +30,7 @@ export const manifest = defineManifest()({
   },
   integration: {
     description:
-      "The host must define trusted instruction sources, taint propagation, sanitizers, and fail-closed sink policies for its own data and effect boundaries.",
+      "The host must define scoped proof verification, trusted instruction sources, taint propagation, sanitizers, and fail-closed sink policies for its own data and effect boundaries.",
     mode: "code-first",
   },
   settings: Type.Object({}),

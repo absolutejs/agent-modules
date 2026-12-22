@@ -7,7 +7,7 @@ import type {
   SignedAgentDiscoveryDocument,
   VerificationResult,
 } from "./types";
-import { validateAgentDocument } from "./validation";
+import { validateAgentDocument, validDate, validText } from "./validation";
 import { recordAgentDiscoveryCall } from "./healthLog";
 
 const encode = (value: Uint8Array) => Buffer.from(value).toString("base64url");
@@ -24,6 +24,7 @@ export const signAgentDocument = async (
   signer: DiscoverySigner,
   options: { createdAt?: string; expiresAt?: string } = {},
 ): Promise<SignedAgentDiscoveryDocument> => {
+  document = structuredClone(document);
   const errors = validateAgentDocument(document);
   if (errors.length)
     throw new Error(`Invalid agent discovery document: ${errors.join(", ")}`);
@@ -31,9 +32,13 @@ export const signAgentDocument = async (
     algorithm: signer.algorithm,
     keyId: signer.keyId,
     createdAt: options.createdAt ?? new Date().toISOString(),
-    ...(options.expiresAt ? { expiresAt: options.expiresAt } : {}),
+    ...(options.expiresAt !== undefined
+      ? { expiresAt: options.expiresAt }
+      : {}),
     digest: await sha256(document),
   };
+  if (!validSignature(unsigned, Date.now()))
+    throw Error("Invalid signing metadata");
   return {
     document,
     signatures: [
@@ -49,6 +54,7 @@ export const addAgentSignature = async (
   signed: SignedAgentDiscoveryDocument,
   signer: DiscoverySigner,
 ): Promise<SignedAgentDiscoveryDocument> => {
+  signed = structuredClone(signed);
   const next = await signAgentDocument(signed.document, signer);
   return {
     document: signed.document,
@@ -61,10 +67,22 @@ export const verifyAgentDocument = async (
   verifier: DiscoveryVerifier,
   now = Date.now(),
 ): Promise<VerificationResult> => {
+  signed = structuredClone(signed);
   const errors = [...validateAgentDocument(signed.document, now)];
   const validKeyIds: string[] = [];
+  if (!Array.isArray(signed.signatures) || signed.signatures.length > 16)
+    throw Error("Invalid signatures");
   const digest = await sha256(signed.document);
   for (const signature of signed.signatures) {
+    if (
+      !validSignature(signature, now) ||
+      !validText(signature.value) ||
+      !/^[A-Za-z0-9_-]+$/.test(signature.value) ||
+      validKeyIds.includes(signature.keyId)
+    ) {
+      errors.push("Invalid signature metadata");
+      continue;
+    }
     if (signature.digest !== digest) {
       errors.push(`digest mismatch for ${signature.keyId}`);
       continue;
@@ -84,7 +102,7 @@ export const verifyAgentDocument = async (
         signature: decode(value),
       }),
     );
-    if (valid) validKeyIds.push(signature.keyId);
+    if (valid === true) validKeyIds.push(signature.keyId);
     else errors.push(`invalid signature for ${signature.keyId}`);
   }
   if (!signed.signatures.length) errors.push("document is unsigned");
@@ -94,3 +112,14 @@ export const verifyAgentDocument = async (
     errors,
   };
 };
+
+function validSignature(s: Omit<DiscoverySignature, "value">, now: number) {
+  return (
+    validText(s.keyId) &&
+    validText(s.algorithm) &&
+    validDate(s.createdAt) &&
+    Date.parse(s.createdAt) <= now &&
+    (s.expiresAt === undefined ||
+      (validDate(s.expiresAt) && Date.parse(s.expiresAt) > now))
+  );
+}

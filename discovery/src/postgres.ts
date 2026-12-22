@@ -1,4 +1,3 @@
-import { matchesAgent } from "./registry";
 import type {
   AgentRecord,
   AgentRegistryStore,
@@ -14,44 +13,98 @@ export type DiscoverySqlClient = {
 };
 
 const namespace = (value: string) => {
-  if (!/^[a-z_][a-z0-9_]*$/i.test(value))
+  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(value))
     throw new Error("Invalid SQL namespace");
   return value;
 };
 
-export const agentDiscoveryPostgresSchemaSql = (schema = "agent_discovery") => {
+import type { RegistryEntry, RegistryReview } from "./types";
+import { sha256 } from "./canonical";
+import { validText, validDate } from "./validation";
+export function agentDiscoveryPostgresSchemaSql(schema = "agent_discovery") {
   const ns = namespace(schema);
   return `CREATE SCHEMA IF NOT EXISTS ${ns};
-CREATE TABLE IF NOT EXISTS ${ns}.agents (
-  id text PRIMARY KEY,
-  document jsonb NOT NULL,
-  verified boolean NOT NULL,
-  search_text text NOT NULL,
-  first_seen_at timestamptz NOT NULL,
-  last_seen_at timestamptz NOT NULL,
-  updated_at timestamptz NOT NULL
-);
-CREATE INDEX IF NOT EXISTS agents_search_idx ON ${ns}.agents USING gin (to_tsvector('simple', search_text));
-CREATE INDEX IF NOT EXISTS agents_verified_updated_idx ON ${ns}.agents (verified, updated_at DESC);`;
+ CREATE TABLE IF NOT EXISTS ${ns}.heads(id text COLLATE "C" PRIMARY KEY, revision bigint NOT NULL, document jsonb NOT NULL);
+ CREATE TABLE IF NOT EXISTS ${ns}.history(id text PRIMARY KEY, review jsonb NOT NULL);
+ CREATE TABLE IF NOT EXISTS ${ns}.cutover(singleton boolean PRIMARY KEY CHECK(singleton),review jsonb NOT NULL);`;
+}
+type DB = DiscoverySqlClient & {
+  transaction<T>(fn: (tx: DiscoverySqlClient) => Promise<T>): Promise<T>;
 };
-
-type Row = { document: AgentRecord; verified: boolean };
-const textFor = (record: AgentRecord) => {
-  const agent = record.signed.document;
-  return [
-    agent.name,
-    agent.description,
-    ...(agent.tags ?? []),
-    ...(agent.categories ?? []),
-    ...agent.capabilities.flatMap((value) => [
-      value.id,
-      value.title,
-      value.description,
-      ...(value.tags ?? []),
-    ]),
-  ].join(" ");
-};
-
+const parse = (v: RegistryEntry | string): RegistryEntry =>
+  typeof v === "string" ? JSON.parse(v) : v;
+export async function migrateAgentDiscovery({
+  client,
+  schema = "agent_discovery",
+  review,
+}: {
+  client: DB;
+  schema?: string;
+  review: RegistryReview;
+}) {
+  const ns = namespace(schema),
+    decision = structuredClone(review);
+  if (![decision.operator, decision.reason, decision.evidence].every(validText))
+    throw Error("Missing offline review");
+  return client.transaction(async (tx) => {
+    await tx.query(
+      `LOCK TABLE ${ns}.heads, ${ns}.agents IN ACCESS EXCLUSIVE MODE`,
+    );
+    if (
+      (await tx.query(`SELECT 1 FROM ${ns}.heads LIMIT 1`)).rows.length ||
+      (await tx.query(`SELECT 1 FROM ${ns}.cutover`)).rows.length
+    )
+      throw Error("Registry is not empty");
+    let after: string | undefined,
+      count = 0;
+    while (true) {
+      const batch = await tx.query<{
+        id: string;
+        document: AgentRecord | string;
+        last_update: string;
+      }>(
+        `SELECT id,document,(extract(epoch from updated_at)*1000)::text AS last_update FROM ${ns}.agents WHERE $1::text IS NULL OR id>$1 ORDER BY id LIMIT 32`,
+        [after ?? null],
+      );
+      if (!batch.rows.length) break;
+      for (const r of batch.rows) {
+        const record: AgentRecord =
+          typeof r.document === "string" ? JSON.parse(r.document) : r.document;
+        const d = record.signed.document;
+        if (
+          !validText(r.id) ||
+          r.id !== d.id ||
+          !validDate(d.updatedAt) ||
+          Number(r.last_update) !== Date.parse(d.updatedAt) ||
+          !validText(d.publisher.id) ||
+          !validDate(record.firstSeenAt)
+        )
+          throw Error("Review invalid legacy record");
+        const fence: RegistryEntry = {
+          id: r.id,
+          revision: 1,
+          state: "legacy",
+          updatedAt: d.updatedAt,
+          publisherId: d.publisher.id,
+          digest: await sha256(d),
+          review: decision,
+          firstSeenAt: record.firstSeenAt,
+          lastSeenAt: record.lastSeenAt,
+        };
+        await tx.query(
+          `INSERT INTO ${ns}.heads VALUES ($1,1,$2::text::jsonb)`,
+          [r.id, JSON.stringify(fence)],
+        );
+        after = r.id;
+        count++;
+      }
+    }
+    await tx.query(`INSERT INTO ${ns}.cutover VALUES (true,$1::text::jsonb)`, [
+      JSON.stringify({ ...decision, count }),
+    ]);
+    return count;
+  });
+}
 export const createPostgresAgentRegistry = ({
   client,
   schema = "agent_discovery",
@@ -60,57 +113,50 @@ export const createPostgresAgentRegistry = ({
   schema?: string;
 }): AgentRegistryStore => {
   const ns = namespace(schema);
-  return {
-    get: async (id) => {
-      const result = await client.query<Row>(
-        `SELECT document, verified FROM ${ns}.agents WHERE id = $1`,
-        [id],
-      );
-      return result.rows[0]?.document;
-    },
-    upsert: async (record) => {
-      await client.query(
-        `INSERT INTO ${ns}.agents (id, document, verified, search_text, first_seen_at, last_seen_at, updated_at)
-         VALUES ($1, $2::jsonb, $3, $4, $5::timestamptz, $6::timestamptz, $7::timestamptz)
-         ON CONFLICT (id) DO UPDATE SET document = EXCLUDED.document, verified = EXCLUDED.verified,
-           search_text = EXCLUDED.search_text, last_seen_at = EXCLUDED.last_seen_at, updated_at = EXCLUDED.updated_at`,
-        [
-          record.signed.document.id,
-          JSON.stringify(record),
-          record.verified,
-          textFor(record),
-          record.firstSeenAt,
-          record.lastSeenAt,
-          record.signed.document.updatedAt,
-        ],
-      );
-    },
-    remove: async (id) =>
+  async function ready() {
+    if (
       (
         await client.query(
-          `DELETE FROM ${ns}.agents WHERE id = $1 RETURNING id`,
+          `SELECT 1 WHERE to_regclass('${ns}.agents') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ${ns}.cutover)`,
+        )
+      ).rows.length
+    )
+      throw Error("Offline registry review required");
+  }
+  type Row = { document: RegistryEntry | string };
+  return {
+    async get(id) {
+      await ready();
+      const r = (
+        await client.query<Row>(
+          `SELECT document FROM ${ns}.heads WHERE id=$1`,
           [id],
         )
-      ).rows.length > 0,
-    list: async (query: AgentSearchQuery) => {
-      const limit = Math.max(1, Math.min(query.limit ?? 100, 100));
-      const params: unknown[] = [];
-      const where: string[] = [];
-      if (query.text?.trim()) {
-        params.push(query.text.trim());
-        where.push(
-          `to_tsvector('simple', search_text) @@ plainto_tsquery('simple', $${params.length})`,
-        );
-      }
-      if (query.verifiedOnly) where.push("verified = true");
-      params.push(limit);
-      const result = await client.query<Row>(
-        `SELECT document, verified FROM ${ns}.agents ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY verified DESC, updated_at DESC, id ASC LIMIT $${params.length}`,
-        params,
+      ).rows[0];
+      return r ? parse(r.document) : undefined;
+    },
+    async list(after, limit) {
+      await ready();
+      return (
+        await client.query<Row>(
+          `SELECT document FROM ${ns}.heads WHERE id>$1 ORDER BY id LIMIT $2`,
+          [after, limit],
+        )
+      ).rows.map((r) => parse(r.document));
+    },
+    async commit(row, expected) {
+      if (row.revision !== expected + 1) return false;
+      await ready();
+      const change =
+        expected === 0
+          ? `INSERT INTO ${ns}.heads (id,revision,document) VALUES ($1,1,$2::text::jsonb) ON CONFLICT DO NOTHING`
+          : `UPDATE ${ns}.heads SET revision=revision+1,document=$2::text::jsonb WHERE id=$1 AND revision=$3`;
+      const result = await client.query(
+        `WITH changed AS (${change} RETURNING id,revision,document)
+ INSERT INTO ${ns}.history SELECT jsonb_build_array(id,revision)::text,document-'signed' FROM changed RETURNING id`,
+        [row.id, JSON.stringify(row), ...(expected ? [expected] : [])],
       );
-      return result.rows
-        .map(({ document }) => document)
-        .filter((record) => matchesAgent(record, query));
+      return result.rows.length === 1;
     },
   };
 };

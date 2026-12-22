@@ -50,7 +50,7 @@
     },
     "discovery": {
       "name": "@absolutejs/agent-discovery",
-      "version": "0.2.7",
+      "version": "0.3.0",
       "dependencies": {
         "@absolutejs/manifest": "^0.10.0",
         "typebox": "^1.4.8",
@@ -190,7 +190,7 @@
     },
     "trust": {
       "name": "@absolutejs/agent-trust",
-      "version": "0.2.5",
+      "version": "0.3.0",
       "dependencies": {
         "@absolutejs/manifest": "^0.10.0",
         "typebox": "^1.4.8",

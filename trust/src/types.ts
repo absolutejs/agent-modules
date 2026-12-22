@@ -51,6 +51,22 @@ export type AgentTrustSinkPolicy = {
   requireVerifiedProof?: boolean;
 };
 
+export type AgentTrustScope = {
+  tenantId: string;
+  userId: string;
+  agentId: string;
+  runId: string;
+};
+export type AgentProofBinding = {
+  scope: AgentTrustScope;
+  sink: string;
+  digest: string;
+  binding: string;
+};
 export type AgentProofVerifier = (
-  provenance: AgentProvenance,
+  input: AgentProofBinding & { proof: unknown },
 ) => boolean | Promise<boolean>;
+export type AgentTrustEvidence = {
+  scope: AgentTrustScope;
+  verifyProof: AgentProofVerifier;
+};

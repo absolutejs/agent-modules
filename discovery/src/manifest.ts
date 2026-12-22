@@ -62,7 +62,7 @@ export const manifest = defineManifest<Record<string, never>>()({
   },
   integration: {
     description:
-      "The host must provide canonical descriptors, a non-exportable signing identity, hardened egress for remote discovery, and durable registry storage when indexing agents.",
+      "The host must provide canonical descriptors, a signing identity, live publisher and endpoint authorization, hardened egress for remote discovery, and durable registry storage when indexing agents.",
     mode: "code-first",
   },
   settings: Type.Object({}),

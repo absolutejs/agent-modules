@@ -1,3 +1,4 @@
+import { limit, deadline, readJson } from "./bounded";
 import { json } from "./presentation";
 import type {
   AgentRegistryMetadata,
@@ -32,6 +33,7 @@ const jsonResponse = (
   new Response(json(value), {
     status,
     headers: {
+      "cache-control": "no-store",
       "access-control-allow-origin": "*",
       "content-type": "application/json; charset=utf-8",
       "x-content-type-options": "nosniff",
@@ -89,7 +91,12 @@ export const createAgentRegistryHandler =
     if (request.method === "GET" || request.method === "HEAD") {
       const id = url.searchParams.get("id");
       if (id) {
-        const record = await registry.get(id);
+        let record;
+        try {
+          record = await registry.get(id);
+        } catch {
+          return jsonResponse({ error: "lookup_failed" }, 503);
+        }
         return record
           ? jsonResponse(record)
           : jsonResponse({ error: "agent_not_found" }, 404);
@@ -107,31 +114,43 @@ export const createAgentRegistryHandler =
         ) as AgentSearchQuery["interfaces"],
         paymentProtocols: values(url.searchParams, "payment"),
         verifiedOnly: url.searchParams.get("verified") !== "false",
-        limit: limitValue ? Number.parseInt(limitValue, 10) : undefined,
+        limit: limitValue ? Number(limitValue) : undefined,
         cursor: url.searchParams.get("cursor") ?? undefined,
       };
-      const result = await registry.search(query);
+      let result;
+      try {
+        result = await registry.search(query);
+      } catch {
+        return jsonResponse({ error: "search_failed" }, 400);
+      }
       return request.method === "HEAD"
         ? new Response(null, { status: 200 })
-        : jsonResponse(result, 200, { "cache-control": "public, max-age=30" });
+        : jsonResponse(result, 200, { "cache-control": "no-store" });
     }
     if (request.method === "POST") {
-      const length = Number(request.headers.get("content-length") ?? "0");
-      if (length > maxSubmissionBytes)
-        return jsonResponse({ error: "submission_too_large" }, 413);
-      const bytes = new Uint8Array(await request.arrayBuffer());
-      if (bytes.byteLength > maxSubmissionBytes)
-        return jsonResponse({ error: "submission_too_large" }, 413);
       let document: SignedAgentDiscoveryDocument;
       try {
-        document = JSON.parse(
-          new TextDecoder().decode(bytes),
-        ) as SignedAgentDiscoveryDocument;
-      } catch {
-        return jsonResponse({ error: "invalid_json" }, 400);
+        document = await deadline(10000, (signal) =>
+          readJson(
+            request,
+            limit(maxSubmissionBytes, 262144),
+            AbortSignal.any([request.signal, signal]),
+          ),
+        );
+      } catch (e) {
+        return jsonResponse(
+          { error: "invalid_submission" },
+          e instanceof RangeError ? 413 : 400,
+        );
       }
-      if (!(await authorizePublish(request, document)))
+      try {
+        if (
+          (await authorizePublish(request, structuredClone(document))) !== true
+        )
+          throw Error();
+      } catch {
         return jsonResponse({ error: "submission_not_authorized" }, 403);
+      }
       try {
         const verification = await registry.publish(document);
         return jsonResponse(
@@ -141,15 +160,8 @@ export const createAgentRegistryHandler =
             location: `${AGENT_SEARCH_PATH}?id=${encodeURIComponent(document.document.id)}`,
           },
         );
-      } catch (error) {
-        return jsonResponse(
-          {
-            error: "invalid_agent_document",
-            message:
-              error instanceof Error ? error.message : "Invalid agent document",
-          },
-          400,
-        );
+      } catch {
+        return jsonResponse({ error: "invalid_agent_document" }, 400);
       }
     }
     return new Response(null, {
@@ -173,24 +185,33 @@ export const submitAgentDocument = async ({
   if (endpoint.protocol !== "https:")
     throw new Error("Agent registry submission requires HTTPS");
   /* Recorded for `@absolutejs/agent-discovery/health`. */
-  const response = await recordAgentDiscoveryRequest(
-    "submit",
-    "submit",
-    () =>
-      fetcher(endpoint, {
-        method: "POST",
-        redirect: "error",
-        headers: {
-          "content-type": "application/json",
-          ...(authorization ? { authorization } : {}),
-        },
-        body: json(document),
-      }),
-    true,
-  );
-  if (!response.ok)
-    throw new Error(
-      `Agent registry rejected submission with ${response.status}`,
-    );
-  return response.json() as Promise<{ accepted: true; id: string }>;
+  if (endpoint.username || endpoint.password)
+    throw Error("Invalid registry endpoint");
+  const id = document.document.id,
+    body = json(document);
+  limit(Buffer.byteLength(body), 262144);
+  return deadline(10000, async (signal) => {
+    const response = await recordAgentDiscoveryRequest(
+      "submit",
+      "submit",
+      () =>
+        fetcher(endpoint, {
+          method: "POST",
+          redirect: "error",
+          signal,
+          headers: {
+            "content-type": "application/json",
+            ...(authorization ? { authorization } : {}),
+          },
+          body,
+        }),
+      true,
+    ).catch(() => {
+      throw Error("Registry submission unavailable");
+    });
+    const result = await readJson(response, 16384, signal);
+    if (!id || result?.id !== id || result.accepted !== true)
+      throw Error("Unconfirmed registry submission");
+    return { accepted: true as const, id };
+  });
 };

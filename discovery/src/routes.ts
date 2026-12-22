@@ -41,10 +41,7 @@ const response = (
   });
 
 export const createAgentDiscoveryHandler =
-  ({
-    documents,
-    cacheControl = "public, max-age=300, stale-while-revalidate=3600",
-  }: DiscoveryHandlerOptions) =>
+  ({ documents, cacheControl = "no-store" }: DiscoveryHandlerOptions) =>
   async (request: Request) => {
     if (request.method !== "GET" && request.method !== "HEAD")
       return new Response(null, {

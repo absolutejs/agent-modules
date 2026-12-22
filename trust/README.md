@@ -10,16 +10,13 @@ returns separate instruction and data segments instead of interpolating tool,
 web, file, or memory content into a privileged prompt. Sink policies then fail
 closed before instructions or actions cross a trust boundary.
 
-Use `compileGuardedAgentContext` at provider boundaries. It enforces the
-instruction policy before compilation; the basic compiler also conservatively
-downgrades externally authoritative or tainted values mislabeled as
-instructions into the data channel.
+## Migration to 0.3
 
-Taints propagate through derived model output. A sanitizer may remove named
-taints only while recording evidence and a new digest; there is no implicit
-"trusted because the model said so" conversion. Proof verification is injected,
-so signed discovery descriptors, DSSE, JWTs, or provider KMS can share the same
-contract.
+Treat all incoming labels as claims. Derive a trusted scope (tenantId, userId, agentId and runId) from the authenticated host. Reissue old proofs offline against reviewed originals. Digests now use deterministic key order for bounded JSON. Pass `{scope, verifyProof}` as the third argument to `enforceAgentTrustPolicy` or as `evidence` to `compileGuardedAgentContext`.
+
+1. Compute `withAgentValueDigest(value)`. Use `agentProofBinding(snapshot, sink, scope)` to obtain the exact binding of content digest, authority, purpose, provenance, transformations, taints, sink and owner. Issue proof only after reviewing that binding and store it in `snapshot.provenance.proof`.
+2. Have the host verifier independently validate the approved binding against current evidence, issuer, expiry and revocation. Never accept a caller-supplied binding as its own proof. Every explicit policy check requires this evidence, even with legacy flags set to false.
+3. Consume the returned snapshot from the check. Do not use the original mutable object. The synchronous compiler emits only data. Guarded compilation admits instructions only from eligible user or system sources with current proof for `agent.instructions`. Model output, external content and transformed content cannot become instructions. A successful sanitizer clears inherited proof. Treat context metadata as untrusted and keep credentials outside context.
 
 ## Health checks
 

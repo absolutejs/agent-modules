@@ -17,6 +17,7 @@ const HTTPS_FIELDS = [
 
 const isHttpsUrl = (value: string) => {
   try {
+    if (!validText(value) || value.trim() !== value) return false;
     const url = new URL(value);
     return url.protocol === "https:" && !url.username && !url.password;
   } catch {
@@ -61,6 +62,28 @@ export const validateAgentDocument = (
     errors.push("at least one interface is required");
   if (value.interfaces?.length > 100) errors.push("too many interfaces");
 
+  if (!isHttpsUrl(value.id) || !isHttpsUrl(value.url))
+    errors.push("HTTPS identity and URL required");
+  if (
+    !Number.isSafeInteger(now) ||
+    now < 0 ||
+    !validDate(value.createdAt) ||
+    !validDate(value.updatedAt) ||
+    (value.expiresAt !== undefined && !validDate(value.expiresAt))
+  )
+    errors.push("Invalid document timestamps");
+  for (const k of [
+    "tags",
+    "categories",
+    "languages",
+    "paymentProtocols",
+    "regions",
+  ] as const)
+    if (
+      value[k] !== undefined &&
+      (!Array.isArray(value[k]) || !value[k].every(validText))
+    )
+      errors.push("Invalid search metadata");
   for (const field of HTTPS_FIELDS) {
     const candidate = value[field];
     if (candidate && !isHttpsUrl(candidate))
@@ -99,6 +122,27 @@ export const validateAgentDocument = (
     if (!capability.title?.trim() || capability.title.length > 500)
       errors.push(`capabilities[${index}].title is invalid`);
     if (
+      capability.tags !== undefined &&
+      (!Array.isArray(capability.tags) || !capability.tags.every(validText))
+    )
+      errors.push("Invalid capability tags");
+    if (
+      capability.effects !== undefined &&
+      (!Array.isArray(capability.effects) ||
+        !capability.effects.every((e) =>
+          [
+            "read",
+            "write",
+            "delete",
+            "external",
+            "financial",
+            "communication",
+            "code-execution",
+          ].includes(e),
+        ))
+    )
+      errors.push("Invalid effects");
+    if (
       !capability.description?.trim() ||
       capability.description.length > 10_000
     )
@@ -119,10 +163,7 @@ export const validateAgentDocument = (
     errors.push("updatedAt is invalid");
   if (Date.parse(value.updatedAt) < Date.parse(value.createdAt))
     errors.push("updatedAt precedes createdAt");
-  if (
-    Date.parse(value.createdAt) > now + 300_000 ||
-    Date.parse(value.updatedAt) > now + 300_000
-  )
+  if (Date.parse(value.createdAt) > now || Date.parse(value.updatedAt) > now)
     errors.push("document timestamp is in the future");
   return errors;
 };
@@ -131,3 +172,18 @@ export const interfaceOf = (
   document: AgentDiscoveryDocument,
   type: AgentInterface["type"],
 ) => document.interfaces.find((candidate) => candidate.type === type);
+
+export const validDate = (v: unknown): v is string =>
+  typeof v === "string" &&
+  /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{3})?Z$/.test(v) &&
+  Number.isFinite(Date.parse(v)) &&
+  new Date(v).toISOString() ===
+    v.replace(/(\d\d)Z$/, (_, ss) =>
+      v.includes(".") ? ss + "Z" : ss + ".000Z",
+    );
+export const validText = (v: unknown): v is string =>
+  typeof v === "string" &&
+  !!v.trim() &&
+  v.length <= 2048 &&
+  v.isWellFormed() &&
+  !/[\x00-\x1f\x7f]/.test(v);

@@ -112,92 +112,305 @@ export const scoreAgent = (
   return {
     agent,
     verified: record.verified,
+    digest: record.digest,
+    revision: record.revision,
     score,
     matched: [...new Set(matched)],
   };
 };
 
+import { sha256, canonicalJson } from "./canonical";
+import { validText, validateAgentDocument } from "./validation";
+import type {
+  RegistryEntry,
+  RegistryReview,
+  AgentDelegation,
+  AgentRegistryApproval,
+  AgentRegistryPolicy,
+} from "./types";
+const copy = structuredClone;
+function assert(ok: unknown): asserts ok {
+  if (!ok) throw Error("Discovery approval denied or stale");
+}
 export const createMemoryAgentRegistry = (): AgentRegistryStore => {
-  const records = new Map<string, AgentRecord>();
+  const records = new Map<string, RegistryEntry>();
   return {
-    get: async (id) => records.get(id),
-    upsert: async (record) => {
-      records.set(record.signed.document.id, structuredClone(record));
+    async get(id) {
+      return copy(records.get(id));
     },
-    remove: async (id) => records.delete(id),
-    list: async (query) =>
-      [...records.values()].filter((record) => matchesAgent(record, query)),
+    async commit(row, expected) {
+      if (
+        (records.get(row.id)?.revision ?? 0) !== expected ||
+        row.revision !== expected + 1
+      )
+        return false;
+      records.set(row.id, copy(row));
+      return true;
+    },
+    async list(after, limit) {
+      return [...records.keys()]
+        .filter((id) => id > after)
+        .sort()
+        .slice(0, limit)
+        .map((id) => copy(records.get(id)!));
+    },
   };
 };
-
-/* Recorded for `@absolutejs/agent-discovery/health`: each registry store
- * wrapped once, however many registries share it. */
-const watchedStores = new WeakMap<AgentRegistryStore, AgentRegistryStore>();
-const watchedRegistry = (store: AgentRegistryStore) => {
-  const known = watchedStores.get(store);
-  if (known) return known;
-  const watched = watchAgentDiscoveryCalls("registry", store, {
-    prefix: "store.",
-  });
-  watchedStores.set(store, watched);
-  return watched;
-};
-
+function reviewRequired(review?: RegistryReview) {
+  assert(
+    review &&
+      validText(review.operator) &&
+      validText(review.reason) &&
+      validText(review.evidence),
+  );
+}
+function fresh(s: SignedAgentDiscoveryDocument, time: number, max: number) {
+  assert(
+    Number.isSafeInteger(time) &&
+      time >= 0 &&
+      !validateAgentDocument(s.document, time).length,
+  );
+  assert(
+    s.signatures.every(
+      (k) =>
+        Date.parse(k.createdAt) <= time &&
+        time - Date.parse(k.createdAt) < max &&
+        (k.expiresAt === undefined || Date.parse(k.expiresAt) > time),
+    ),
+  );
+}
 export const createAgentRegistry = ({
   store,
   verifier,
-  requireVerified = true,
-}: {
-  store: AgentRegistryStore;
-  verifier?: DiscoveryVerifier;
-  requireVerified?: boolean;
-}) => ({
-  publish: async (signed: SignedAgentDiscoveryDocument) => {
-    const verification = verifier
-      ? await verifyAgentDocument(signed, verifier)
-      : { ok: false, validKeyIds: [], errors: ["no verifier configured"] };
-    if (requireVerified && !verification.ok)
-      throw new Error(
-        `Agent discovery verification failed: ${verification.errors.join(", ")}`,
-      );
-    const now = new Date().toISOString();
-    const existing = await watchedRegistry(store).get(signed.document.id);
-    await watchedRegistry(store).upsert({
-      signed,
-      verified: verification.ok,
-      firstSeenAt: existing?.firstSeenAt ?? now,
-      lastSeenAt: now,
+  authorize,
+  maxSignatureAgeMs,
+  now = Date.now,
+}: AgentRegistryPolicy & { store: AgentRegistryStore }) => {
+  assert(
+    typeof verifier?.verify === "function" &&
+      typeof authorize === "function" &&
+      Number.isSafeInteger(maxSignatureAgeMs) &&
+      maxSignatureAgeMs > 0,
+  );
+  const db = watchAgentDiscoveryCalls("registry", store, { prefix: "store." });
+  async function approve(input: AgentRegistryApproval) {
+    let ok = false;
+    try {
+      ok = await authorize(copy(input));
+    } catch {}
+    assert(ok === true);
+  }
+  async function verify(s: SignedAgentDiscoveryDocument) {
+    assert(Buffer.byteLength(canonicalJson(s)) <= 262144);
+    const result = await verifyAgentDocument(s, verifier, now()).catch(() => {
+      throw Error("Discovery verification unavailable");
     });
+    assert(result.ok);
+    fresh(s, now(), maxSignatureAgeMs);
+    return result;
+  }
+  async function current(
+    row: RegistryEntry | undefined,
+    id: string,
+    delegation?: AgentDelegation,
+  ): Promise<AgentRecord | undefined> {
+    if (!row || row.state !== "active" || !row.signed) return;
+    try {
+      const signed = copy(row.signed),
+        { document: d, signatures } = signed;
+      assert(
+        row.id === id &&
+          d.id === id &&
+          row.publisherId === d.publisher.id &&
+          row.digest === (await sha256(d)) &&
+          row.updatedAt === d.updatedAt,
+      );
+      await verify(signed);
+      if (delegation) {
+        const x = delegation;
+        assert(
+          x.id === id &&
+            x.version === d.version &&
+            x.digest === row.digest &&
+            d.interfaces.some(
+              (i) => i.url === x.endpoint && i.type === x.type,
+            ) &&
+            d.capabilities.some((c) => c.id === x.capability),
+        );
+        assert(
+          [
+            x.scope.tenantId,
+            x.scope.userId,
+            x.scope.agentId,
+            x.scope.runId,
+          ].every(validText),
+        );
+      }
+      await approve({
+        operation: delegation ? "delegate" : "read",
+        previous: row,
+        document: d,
+        signatures,
+        digest: row.digest,
+        delegation,
+      });
+      assert((await db.get(id))?.revision === row.revision);
+      fresh(signed, now(), maxSignatureAgeMs);
+      return {
+        signed,
+        verified: true,
+        digest: row.digest,
+        revision: row.revision,
+        firstSeenAt: row.firstSeenAt,
+        lastSeenAt: row.lastSeenAt,
+      };
+    } catch {
+      return;
+    }
+  }
+  async function publish(
+    input: SignedAgentDiscoveryDocument,
+    approval?: RegistryReview,
+  ) {
+    const signed = copy(input),
+      review = copy(approval),
+      { document: d, signatures } = signed;
+    const verification = await verify(signed);
+    const id = d.id,
+      previous = await db.get(id),
+      digest = await sha256(d);
+    let operation: AgentRegistryApproval["operation"] = "publish";
+    if (previous) {
+      const delta = Date.parse(d.updatedAt) - Date.parse(previous.updatedAt);
+      assert(
+        delta > 0 ||
+          (delta === 0 &&
+            digest === previous.digest &&
+            previous.state !== "removed"),
+      );
+      if (previous.state !== "active")
+        operation = previous.state === "legacy" ? "migrate" : "restore";
+      else if (d.publisher.id !== previous.publisherId) operation = "transfer";
+      if (operation !== "publish") reviewRequired(review);
+    }
+    await approve({
+      operation,
+      previous,
+      document: d,
+      signatures,
+      digest,
+      review,
+    });
+    const at = now(),
+      seen = new Date(at).toISOString();
+    fresh(signed, at, maxSignatureAgeMs);
+    const expected = previous?.revision ?? 0;
+    if (
+      previous?.state === "active" &&
+      canonicalJson(previous.signed) === canonicalJson(signed)
+    ) {
+      assert((await db.get(id))?.revision === expected);
+      return verification;
+    }
+    if (previous?.state === "active" && previous.digest === digest) {
+      const newest = (s: SignedAgentDiscoveryDocument) =>
+        Math.max(...s.signatures.map((k) => Date.parse(k.createdAt)));
+      assert(newest(signed) > newest(previous.signed!));
+    }
+    assert(
+      await db.commit(
+        {
+          id,
+          revision: expected + 1,
+          digest,
+          state: "active",
+          publisherId: d.publisher.id,
+          updatedAt: d.updatedAt,
+          firstSeenAt: previous?.firstSeenAt ?? seen,
+          lastSeenAt: seen,
+          signed,
+          ...(review ? { review } : {}),
+        },
+        expected,
+      ),
+    );
     return verification;
-  },
-  get: (id: string) => watchedRegistry(store).get(id),
-  remove: (id: string) => watchedRegistry(store).remove(id),
-  search: async (
-    query: AgentSearchQuery,
-  ): Promise<{
-    results: readonly AgentSearchResult[];
-    nextCursor?: string;
-  }> => {
-    const limit = Math.max(1, Math.min(query.limit ?? 20, 100));
-    const offset = query.cursor
-      ? Number.parseInt(Buffer.from(query.cursor, "base64url").toString(), 10)
-      : 0;
-    const records = await watchedRegistry(store).list({
-      ...query,
-      limit: Math.min(100, limit + offset + 1),
-    });
-    const ranked = records
-      .map((record) => scoreAgent(record, query))
-      .sort(
-        (left, right) =>
-          right.score - left.score ||
-          left.agent.id.localeCompare(right.agent.id),
+  }
+  return {
+    publish,
+    async get(id: string) {
+      assert(validText(id));
+      return current(await db.get(id), id);
+    },
+    async resolveDelegation(request: AgentDelegation) {
+      const x = copy(request);
+      assert(validText(x.id));
+      const row = await current(await db.get(x.id), x.id, x);
+      assert(row);
+      return row;
+    },
+    async remove(id: string, approval: RegistryReview) {
+      const review = copy(approval);
+      reviewRequired(review);
+      const previous = await db.get(id);
+      assert(previous && previous.state !== "removed");
+      await approve({
+        operation: "remove",
+        previous,
+        digest: previous.digest,
+        review,
+      });
+      const { signed, ...base } = previous;
+      assert(
+        await db.commit(
+          {
+            ...base,
+            state: "removed",
+            review,
+            lastSeenAt: new Date(now()).toISOString(),
+            revision: previous.revision + 1,
+          },
+          previous.revision,
+        ),
       );
-    const page = ranked.slice(offset, offset + limit);
-    const next =
-      ranked.length > offset + limit
-        ? Buffer.from(String(offset + limit)).toString("base64url")
-        : undefined;
-    return { results: page, ...(next ? { nextCursor: next } : {}) };
-  },
-});
+      return true;
+    },
+    async search(raw: AgentSearchQuery) {
+      const query = copy(raw),
+        limit = query.limit ?? 20;
+      assert(Number.isInteger(limit) && limit >= 1 && limit <= 100);
+      let after = query.cursor
+        ? Buffer.from(query.cursor, "base64url").toString()
+        : "";
+      if (query.cursor)
+        assert(
+          validText(after) &&
+            Buffer.from(after).toString("base64url") === query.cursor,
+        );
+      const results: AgentSearchResult[] = [];
+      let scanned = 0;
+      while (scanned < 100 && results.length < limit) {
+        const rows = await db.list(after, Math.min(16, 100 - scanned));
+        if (!rows.length) break;
+        for (const row of rows) {
+          after = row.id;
+          scanned++;
+          const record = await current(row, row.id);
+          if (record && matchesAgent(record, query))
+            results.push(scoreAgent(record, query));
+          if (results.length === limit) break;
+        }
+      }
+      results.sort(
+        (a, b) => b.score - a.score || a.agent.id.localeCompare(b.agent.id),
+      );
+      const more = after && (await db.list(after, 1)).length;
+      return {
+        results,
+        ...(more
+          ? { nextCursor: Buffer.from(after).toString("base64url") }
+          : {}),
+      };
+    },
+  };
+};

@@ -5,6 +5,27 @@
 		{
 			"changes": [
 				{
+					"kind": "breaking",
+					"migration": {
+						"instruction": "Stop writers, migrate legacy listings offline, configure a signature age and live policy, and recheck the exact pin before delegation.",
+						"manual": true
+					},
+					"summary": "Require current host authorization and atomic registry changes for verified discovery",
+					"symbols": [
+						"createAgentRegistry",
+						"AgentRecord",
+						"AgentSearchResult",
+						"AgentRegistryStore",
+						"agentDiscoveryPostgresSchemaSql"
+					]
+				}
+			],
+			"date": "2026-12-22",
+			"version": "0.3.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "added",
 					"summary": "Health checks at @absolutejs/agent-discovery/health, for @absolutejs/health: the registry store, the signature verifier (throwing, never refusing), registry submissions (a 401 fails at once) and agent document fetches (unreachable or 5xx only). Each records itself"
 				}

@@ -1,6 +1,6 @@
 import { AGENT_INSTRUCTION_POLICY, enforceAgentTrustPolicy } from "./trust";
 import type {
-  AgentProofVerifier,
+  AgentTrustEvidence,
   AgentTrustSinkPolicy,
   TrustedAgentValue,
 } from "./types";
@@ -17,68 +17,74 @@ export type AgentContextSegment = {
   };
 };
 
-/**
- * Produces structured segments so providers can map trusted instructions and
- * untrusted data to separate message/content channels. It never concatenates
- * external data into an instruction string.
- */
-export const compileAgentContext = (
-  values: readonly TrustedAgentValue[],
-): AgentContextSegment[] =>
-  values.map((item) => ({
-    channel:
-      item.purpose === "instruction" &&
-      AGENT_INSTRUCTION_POLICY.allowedAuthorities?.includes(item.authority) &&
-      !item.taints.some((taint) =>
-        AGENT_INSTRUCTION_POLICY.deniedTaints?.includes(taint),
-      )
-        ? "instructions"
-        : "data",
-    content:
-      typeof item.value === "string" ? item.value : JSON.stringify(item.value),
+function segment(
+  v: TrustedAgentValue,
+  instruction: boolean,
+): AgentContextSegment {
+  if (v.purpose === "credential" || v.taints.includes("secret"))
+    throw Error("Sensitive context denied");
+  return {
+    channel: instruction ? "instructions" : "data",
+    content: typeof v.value === "string" ? v.value : JSON.stringify(v.value),
     metadata: {
-      authority: item.authority,
-      source: item.provenance.source,
-      digest: item.provenance.digest,
-      taints: [...item.taints],
+      authority: v.authority,
+      source: v.provenance.source,
+      digest: v.provenance.digest,
+      taints: [...v.taints],
     },
-  }));
-
-/** Enforces sink policy before compiling provider context. */
-export const compileGuardedAgentContext = async ({
+  };
+}
+/** No live proof is available to a synchronous compiler. */
+export const compileAgentContext = (values: readonly TrustedAgentValue[]) =>
+  structuredClone(values).map((v) => segment(v, false));
+export async function compileGuardedAgentContext({
   values,
   instructionPolicy = AGENT_INSTRUCTION_POLICY,
   dataPolicy,
-  verifyProof,
+  evidence,
 }: {
   values: readonly TrustedAgentValue[];
   instructionPolicy?: AgentTrustSinkPolicy;
   dataPolicy?: AgentTrustSinkPolicy;
-  verifyProof?: AgentProofVerifier;
-}): Promise<AgentContextSegment[]> => {
-  for (const value of values) {
-    if (value.purpose === "instruction")
-      await enforceAgentTrustPolicy(value, instructionPolicy, verifyProof);
-    else if (dataPolicy)
-      await enforceAgentTrustPolicy(value, dataPolicy, verifyProof);
+  evidence: AgentTrustEvidence;
+}) {
+  const snapshot = structuredClone({ values, instructionPolicy, dataPolicy });
+  const host = {
+    scope: structuredClone(evidence.scope),
+    verifyProof: evidence.verifyProof,
+  };
+  const segments: AgentContextSegment[] = [];
+  for (const v of snapshot.values) {
+    const instruction = v.purpose === "instruction";
+    if (instruction) {
+      await enforceAgentTrustPolicy(
+        v,
+        { ...snapshot.instructionPolicy, sink: AGENT_INSTRUCTION_POLICY.sink },
+        host,
+      );
+    } else if (snapshot.dataPolicy)
+      await enforceAgentTrustPolicy(v, snapshot.dataPolicy, host);
+    segments.push(segment(v, instruction));
   }
-
-  return compileAgentContext(values);
-};
-
-export const detectPromptInjection = async <Value>(
+  return segments;
+}
+export async function detectPromptInjection<Value>(
   input: TrustedAgentValue<Value>,
   detector: (value: Value) => boolean | Promise<boolean>,
-): Promise<TrustedAgentValue<Value>> =>
-  /* Recorded for `@absolutejs/agent-trust/health`: a detection is a decision;
-   * a detector that throws failed. */
-  (await recordAgentTrustCall("detectors", "detect", () =>
-    detector(input.value),
-  ))
-    ? {
-        ...structuredClone(input),
-        taints: [
-          ...new Set([...input.taints, "prompt-injection-suspected" as const]),
-        ],
-      }
-    : structuredClone(input);
+) {
+  const snapshot = structuredClone(input);
+  try {
+    const detected = await recordAgentTrustCall("detectors", "detect", () =>
+      detector(structuredClone(snapshot.value)),
+    );
+    if (typeof detected !== "boolean") throw Error();
+    if (detected) {
+      delete snapshot.provenance.proof;
+      if (!snapshot.taints.includes("prompt-injection-suspected"))
+        snapshot.taints.push("prompt-injection-suspected");
+    }
+    return snapshot;
+  } catch {
+    throw Error("Agent detector unavailable");
+  }
+}

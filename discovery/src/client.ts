@@ -1,3 +1,4 @@
+import { limit, deadline, readJson } from "./bounded";
 import type { SignedAgentDiscoveryDocument } from "./types";
 import { validateAgentDocument } from "./validation";
 import { recordAgentDiscoveryRequest } from "./healthAnswers";
@@ -23,37 +24,23 @@ export const fetchAgentDocument = async ({
     throw new Error("Agent discovery requires HTTPS without credentials");
   /* Recorded for `@absolutejs/agent-discovery/health`: unreachable hosts
    * and 5xx count; what a remote agent publishes is its own business. */
-  const response = await recordAgentDiscoveryRequest(
-    "fetch",
-    "fetch",
-    () =>
-      fetcher(target, {
-        headers: { accept: "application/json" },
-        redirect: "error",
-        signal: AbortSignal.timeout(timeoutMs),
-      }),
-    false,
-  );
-  if (!response.ok)
-    throw new Error(`Agent discovery failed with ${response.status}`);
-  if (
-    !(response.headers.get("content-type")?.toLowerCase() ?? "").includes(
-      "application/json",
-    )
-  )
-    throw new Error("Agent discovery response is not JSON");
-  const length = Number(response.headers.get("content-length") ?? "0");
-  if (length > maxBytes)
-    throw new Error("Agent discovery document exceeds byte limit");
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.byteLength > maxBytes)
-    throw new Error("Agent discovery document exceeds byte limit");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(new TextDecoder().decode(bytes));
-  } catch {
-    throw new Error("Agent discovery response contains invalid JSON");
-  }
+  limit(maxBytes, 262144);
+  const parsed = await deadline(timeoutMs, async (signal) => {
+    const response = await recordAgentDiscoveryRequest(
+      "fetch",
+      "fetch",
+      () =>
+        fetcher(target, {
+          headers: { accept: "application/json" },
+          redirect: "error",
+          signal,
+        }),
+      false,
+    ).catch(() => {
+      throw Error("Discovery fetch unavailable");
+    });
+    return readJson(response, maxBytes, signal);
+  });
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
     throw new Error("Agent discovery envelope is invalid");
   const signed = parsed as Partial<SignedAgentDiscoveryDocument>;
@@ -64,11 +51,9 @@ export const fetchAgentDocument = async ({
     signed.signatures.length === 0
   )
     throw new Error("Agent discovery envelope is invalid");
+  if (signed.document.id !== url) throw Error("Unexpected discovery identity");
   const errors = validateAgentDocument(signed.document);
-  if (errors.length > 0)
-    throw new Error(
-      `Agent discovery document is invalid: ${errors.join(", ")}`,
-    );
+  if (errors.length > 0) throw Error("Invalid discovery document");
   for (const signature of signed.signatures) {
     if (
       !signature ||

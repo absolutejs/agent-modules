@@ -138,6 +138,8 @@ describe("agent discovery", () => {
     const registry = createAgentRegistry({
       store: createMemoryAgentRegistry(),
       verifier,
+      authorize: () => true,
+      maxSignatureAgeMs: 60000,
     });
     await registry.publish(signed);
     const result = await registry.search({
@@ -154,6 +156,8 @@ describe("agent discovery", () => {
     const registry = createAgentRegistry({
       store: createMemoryAgentRegistry(),
       verifier,
+      authorize: () => true,
+      maxSignatureAgeMs: 60000,
     });
     await registry.publish(signed);
     const handler = createAgentRegistryHandler({
@@ -251,8 +255,10 @@ describe("health", () => {
   test("a registry store that keeps failing fails, keyed by method", async () => {
     clearAgentDiscoveryHealthLog();
     const registry = createAgentRegistry({
-      store: { get: refused, list: refused, remove: refused, upsert: refused },
+      store: { get: refused, list: refused, commit: refused },
       verifier,
+      authorize: () => true,
+      maxSignatureAgeMs: 60000,
     });
     const signed = await signAgentDocument(document, signer);
     await thrice(() => registry.publish(signed));
@@ -306,4 +312,129 @@ describe("health", () => {
       status: "fail",
     });
   });
+});
+
+const approvedReview = {
+  operator: "operator",
+  reason: "approved",
+  evidence: "ticket",
+};
+test("live gates cover lookup, search, expiry and exact scoped delegation", async () => {
+  const signed = await signAgentDocument(document, signer);
+  let allowed = true,
+    now = Date.now();
+  const registry = createAgentRegistry({
+    store: createMemoryAgentRegistry(),
+    verifier,
+    authorize: (x) =>
+      allowed &&
+      x.document?.publisher.id === document.publisher.id &&
+      x.signatures?.[0]?.keyId === signer.keyId,
+    maxSignatureAgeMs: 60000,
+    now: () => now,
+  });
+  await registry.publish(signed);
+  const delegation = {
+    id: document.id,
+    version: document.version,
+    digest: signed.signatures[0]!.digest,
+    scope: { tenantId: "t", userId: "u", agentId: "a", runId: "r" },
+    capability: "travel.search",
+    endpoint: document.interfaces[0]!.url,
+    type: document.interfaces[0]!.type,
+  };
+  expect((await registry.resolveDelegation(delegation)).revision).toBe(1);
+  for (const patch of [
+    { endpoint: "https://other.example" },
+    { capability: "unknown" },
+    { digest: "old" },
+  ])
+    await expect(
+      registry.resolveDelegation({ ...delegation, ...patch }),
+    ).rejects.toThrow();
+  allowed = false;
+  expect(await registry.get(document.id)).toBeUndefined();
+  expect((await registry.search({})).results).toEqual([]);
+  await expect(registry.resolveDelegation(delegation)).rejects.toThrow();
+  allowed = true;
+  now += 60001;
+  expect(await registry.get(document.id)).toBeUndefined();
+});
+test("rollback, ownership transfer, removal, restoration and key revocation", async () => {
+  let current = true;
+  const registry = createAgentRegistry({
+    store: createMemoryAgentRegistry(),
+    verifier: { verify: async (x) => current && (await verifier.verify(x)) },
+    authorize: () => true,
+    maxSignatureAgeMs: 60000,
+  });
+  const signed = await signAgentDocument(document, signer);
+  await registry.publish(signed);
+  await registry.publish(signed);
+  current = false;
+  expect(await registry.get(document.id)).toBeUndefined();
+  current = true;
+  const newer = {
+    ...document,
+    updatedAt: "2026-07-16T00:00:00.000Z",
+    publisher: { ...document.publisher, id: "https://new.example" },
+  };
+  const next = await signAgentDocument(newer, signer);
+  await expect(registry.publish(next)).rejects.toThrow();
+  await registry.publish(next, approvedReview);
+  await expect(registry.publish(signed, approvedReview)).rejects.toThrow();
+  await registry.remove(document.id, approvedReview);
+  await expect(registry.publish(next, approvedReview)).rejects.toThrow();
+  const restore = await signAgentDocument(
+    { ...newer, updatedAt: "2026-07-17T00:00:00.000Z" },
+    signer,
+  );
+  await expect(registry.publish(restore)).rejects.toThrow();
+  await registry.publish(restore, approvedReview);
+  expect((await registry.get(document.id))?.revision).toBe(4);
+});
+test("rejects invalid dates, cancels over-budget streams and checks submission acknowledgement", async () => {
+  for (const opt of [
+    { expiresAt: "invalid" },
+    { createdAt: "2099-01-01T00:00:00.000Z" },
+  ])
+    await expect(signAgentDocument(document, signer, opt)).rejects.toThrow();
+  const signed = await signAgentDocument(document, signer);
+  let chunks = 0,
+    cancelled = false;
+  await expect(
+    fetchAgentDocument({
+      url: document.id,
+      maxBytes: 8,
+      fetch: async () =>
+        new Response(
+          new ReadableStream({
+            pull(c) {
+              c.enqueue(new Uint8Array(8));
+              if (++chunks === 10) c.close();
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+          { headers: { "content-type": "application/json" } },
+        ),
+    }),
+  ).rejects.toThrow();
+  expect(chunks).toBeLessThan(10);
+  expect(cancelled).toBe(true);
+  await expect(
+    fetchAgentDocument({
+      url: document.id,
+      timeoutMs: 5,
+      fetch: () => new Promise(() => {}),
+    }),
+  ).rejects.toThrow("deadline");
+  await expect(
+    submitAgentDocument({
+      registryUrl: document.id,
+      document: signed,
+      fetch: async () => Response.json({ accepted: true, id: "other" }),
+    }),
+  ).rejects.toThrow("Unconfirmed");
 });

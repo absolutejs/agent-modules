@@ -43,10 +43,33 @@ publisher text as instructions or proof of authorization.
 
 ## Registry
 
-`createAgentRegistry` verifies signatures at publication time and provides
-deterministic filtered search. `createPostgresAgentRegistry` stores the complete
-signed document, verification result, freshness timestamps, and a full-text index.
-Apply `agentDiscoveryPostgresSchemaSql()` through your migration system first.
+### Migrating to 0.3
+
+Stop all writers, back up existing listings and review owners, descriptor times and historical removals. Apply `agentDiscoveryPostgresSchemaSql()` in the original schema. If a legacy agents table exists, run `migrateAgentDiscovery({client,review})` once using a transaction-capable client and authenticated operator, reason and evidence reference. Legacy IDs and update times remain blocked until reviewed publication with a fresh verification. No previous verified flag transfers. Old physical deletions cannot be reconstructed from this table. Deny those identities in host policy from independent history before reopening. Keep the old table read-only.
+
+```ts
+const registry = createAgentRegistry({
+  store: createPostgresAgentRegistry({ client }),
+  verifier,
+  authorize,
+  maxSignatureAgeMs: 86_400_000,
+});
+const record = await registry.resolveDelegation({
+  scope,
+  id,
+  version,
+  digest,
+  capability,
+  type,
+  endpoint,
+});
+```
+
+Use an independently pinned verifier. The host must check current publisher authority, exact descriptor digest, every key and algorithm, expiry, revocation, every permitted endpoint and operation. For delegation also check the authenticated tenant, user, agent and run, capability, effects and exact destination. For removal, restoration, migration and ownership transfer authenticate the operator and validate review evidence against the previous revision and proposed change. Keep review metadata private. Only trusted hosts may access stores directly.
+
+Lookup and search recheck current policy and hide unverifiable listings. Cursor pages scan up to 100 IDs in order and rank matches within each page. Continue while a cursor is present, including empty pages. Updates require strictly increasing UTC updatedAt. Renew unchanged descriptors with a newer signature. Memory storage is for tests. PostgreSQL records durable removal history.
+
+Discovery documents and projections are snapshots. A transport response or a signature check alone grants no permission. Fetch only approved exact HTTPS descriptor URLs via bounded egress. Recheck the exact pin via `resolveDelegation` immediately before dispatch, then enforce the host's action grants independently.
 
 `createAgentRegistryHandler` serves registry metadata at
 `/.well-known/absolute-agent-registry.json` and search, lookup, and submission at

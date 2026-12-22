@@ -127,6 +127,8 @@ export type VerificationResult = {
 export type AgentRecord = {
   signed: SignedAgentDiscoveryDocument;
   verified: boolean;
+  digest: string;
+  revision: number;
   firstSeenAt: string;
   lastSeenAt: string;
 };
@@ -147,6 +149,8 @@ export type AgentSearchQuery = {
 export type AgentSearchResult = {
   agent: AgentDiscoveryDocument;
   verified: boolean;
+  digest: string;
+  revision: number;
   score: number;
   matched: readonly string[];
 };
@@ -162,9 +166,56 @@ export type AgentRegistryMetadata = {
   federationFeeds?: readonly string[];
 };
 
+export type RegistryReview = {
+  operator: string;
+  reason: string;
+  evidence: string;
+};
+export type RegistryEntry = {
+  id: string;
+  revision: number;
+  updatedAt: string;
+  publisherId: string;
+  digest: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  state: "active" | "removed" | "legacy";
+  signed?: SignedAgentDiscoveryDocument;
+  review?: RegistryReview;
+};
 export type AgentRegistryStore = {
-  get(id: string): Promise<AgentRecord | undefined>;
-  upsert(record: AgentRecord): Promise<void>;
-  remove(id: string): Promise<boolean>;
-  list(query: AgentSearchQuery): Promise<readonly AgentRecord[]>;
+  get(id: string): Promise<RegistryEntry | undefined>;
+  commit(row: RegistryEntry, expectedRevision: number): Promise<boolean>;
+  list(after: string, limit: number): Promise<RegistryEntry[]>;
+};
+export type AgentDelegation = {
+  id: string;
+  version: string;
+  digest: string;
+  capability: string;
+  endpoint: string;
+  type: AgentInterface["type"];
+  scope: { tenantId: string; userId: string; agentId: string; runId: string };
+};
+export type AgentRegistryApproval = {
+  operation:
+    | "publish"
+    | "read"
+    | "delegate"
+    | "remove"
+    | "transfer"
+    | "restore"
+    | "migrate";
+  previous?: RegistryEntry;
+  document?: AgentDiscoveryDocument;
+  signatures?: readonly DiscoverySignature[];
+  digest: string;
+  review?: RegistryReview;
+  delegation?: AgentDelegation;
+};
+export type AgentRegistryPolicy = {
+  verifier: DiscoveryVerifier;
+  authorize(input: AgentRegistryApproval): boolean | Promise<boolean>;
+  maxSignatureAgeMs: number;
+  now?: () => number;
 };
