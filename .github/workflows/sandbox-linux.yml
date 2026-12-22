@@ -31,12 +31,12 @@ jobs:
           set -eu
           test -c /dev/kvm
           sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y qemu-system-x86 linux-image-virtual
+          sudo apt-get install --no-install-recommends -y qemu-system-x86
           sudo udevadm settle
           stat -c "%G %a" /dev/kvm
           test "$(stat -c %G /dev/kvm)" = kvm
-          kernel=$(find /boot -name 'vmlinuz-*' -type f | sort -V | tail -1)
+          kernel=$(find /boot -maxdepth 1 -name 'vmlinuz-*' -type f | sort -V | tail -1)
           test -n "$kernel"
           sudo install -m 0444 "$kernel" "$RUNNER_TEMP/kernel"
           sha256sum "$RUNNER_TEMP/kernel"
-          sudo -u "$(id -un)" -g kvm env SANDBOX_KERNEL="$RUNNER_TEMP/kernel" "$(command -v bun)" test tests/managed.test.ts
+          sudo setpriv --reuid="$(id -u)" --regid="$(id -g)" --groups="$(stat -c %g /dev/kvm)" --no-new-privs env HOME="$HOME" SANDBOX_KERNEL="$RUNNER_TEMP/kernel" "$(command -v bun)" test tests/managed.test.ts

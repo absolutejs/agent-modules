@@ -177,3 +177,75 @@ test.skipIf(!process.env.SANDBOX_MANAGED && !kernel)(
   },
   90000,
 );
+
+test.skipIf(!process.env.SANDBOX_MANAGED)(
+  "supervision reaps only expired owned containers and never downgrades absent runsc",
+  async () => {
+    const parent = mkdtempSync("/tmp/abs-recovery-");
+    const supervisor = "test-" + crypto.randomUUID();
+    const root = join(parent, "state");
+    const label = "io.absolutejs.sandbox";
+    const docker = (...args: string[]) =>
+      Bun.spawnSync([
+        "/usr/bin/docker",
+        "--host=unix:///var/run/docker.sock",
+        ...args,
+      ]);
+    const ids: string[] = [];
+    try {
+      const result = await inspectSandboxHost(
+        { root, supervisor },
+        { fix: true },
+      );
+      expect(result.ready).toBe(true);
+      if (
+        !docker("info", "--format", "{{json .Runtimes}}")
+          .stdout.toString()
+          .includes('"runsc"')
+      ) {
+        expect(
+          (await inspectSandboxHost({ root, backend: "gvisor" })).ready,
+        ).toBe(false);
+      }
+      function fixture(owner: string, until: number) {
+        const create = docker(
+          "create",
+          "--network=none",
+          "--pull=never",
+          "--label",
+          label + "=" + owner,
+          "--label",
+          label + ".expires=" + until,
+          result.image!,
+        );
+        expect(create.exitCode).toBe(0);
+        const id = create.stdout.toString().trim();
+        ids.push(id);
+        return id;
+      }
+      const expired = fixture(supervisor, 1),
+        foreign = fixture("x" + supervisor, 1),
+        live = fixture(supervisor, Date.now() + 60000);
+      const rt = await createManagedSandboxRuntime({
+        root,
+        supervisor,
+        reapMs: 1000,
+      });
+      try {
+        expect(docker("inspect", expired).exitCode).not.toBe(0);
+        const late = fixture(supervisor, 1);
+        for (let i = 0; i < 24 && docker("inspect", late).exitCode === 0; i++)
+          await Bun.sleep(250);
+        expect(docker("inspect", late).exitCode).not.toBe(0);
+        for (const id of [foreign, live])
+          expect(docker("inspect", id).exitCode).toBe(0);
+      } finally {
+        await rt.close();
+      }
+    } finally {
+      for (const id of ids) docker("rm", "-f", id);
+      rmSync(parent, { recursive: true });
+    }
+  },
+  60000,
+);
