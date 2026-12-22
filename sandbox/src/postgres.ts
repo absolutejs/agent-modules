@@ -1,90 +1,141 @@
+import {
+  createPostgresToolLedger,
+  TOOL_LEDGER_SCHEMA_SQL,
+} from "@absolutejs/reliability";
 import type { AgentSandboxOperationStore, AgentSandboxResult } from "./types";
-
-export type AgentSandboxSqlResult<Row> = { rows: Row[] };
-export type AgentSandboxSqlTransaction = {
-  query<Row = Record<string, unknown>>(
-    sql: string,
-    params?: readonly unknown[],
-  ): Promise<AgentSandboxSqlResult<Row>>;
+import { valid, validateReview } from "./binding";
+type Options = Parameters<
+  typeof createPostgresToolLedger<AgentSandboxResult>
+>[0];
+export type AgentSandboxSqlClient = Options["runner"];
+const safe = (name: string) => {
+  if (!/^[a-z_][a-z0-9_]{0,48}$/.test(name)) throw Error("Invalid schema");
+  return name;
 };
-export type AgentSandboxSqlClient = AgentSandboxSqlTransaction & {
-  transaction<Value>(
-    work: (tx: AgentSandboxSqlTransaction) => Promise<Value>,
-  ): Promise<Value>;
-};
-const safe = (value: string) => {
-  if (!/^[a-z_][a-z0-9_]*$/i.test(value))
-    throw new Error("Invalid SQL namespace");
-  return value;
-};
-
 export const agentSandboxPostgresSchemaSql = (schema = "agent_sandbox") => {
   const ns = safe(schema);
-  return `CREATE SCHEMA IF NOT EXISTS ${ns};
-CREATE TABLE IF NOT EXISTS ${ns}.operations (grant_id text NOT NULL, request_id text NOT NULL, capability_id text NOT NULL, state text NOT NULL, result jsonb, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL, PRIMARY KEY (grant_id, request_id));
-CREATE TABLE IF NOT EXISTS ${ns}.capability_usage (grant_id text NOT NULL, capability_id text NOT NULL, uses integer NOT NULL, PRIMARY KEY (grant_id, capability_id));`;
+  return (
+    TOOL_LEDGER_SCHEMA_SQL +
+    `;
+ CREATE SCHEMA IF NOT EXISTS ${ns};
+ CREATE TABLE IF NOT EXISTS ${ns}.grants_v3(id text PRIMARY KEY,tenant text NOT NULL,digest text NOT NULL);
+ DO $migration$ BEGIN
+ IF to_regclass('${ns}.capability_usage') IS NOT NULL THEN
+   INSERT INTO ${ns}.grants_v3(id,tenant,digest) SELECT DISTINCT grant_id,'legacy','blocked' FROM ${ns}.capability_usage ON CONFLICT DO NOTHING;
+ END IF;
+ IF to_regclass('${ns}.operations') IS NOT NULL THEN
+   INSERT INTO ${ns}.grants_v3(id,tenant,digest) SELECT DISTINCT grant_id,'legacy','blocked' FROM ${ns}.operations ON CONFLICT DO NOTHING;
+ END IF;
+ END $migration$;
+ CREATE TABLE IF NOT EXISTS ${ns}.revocations_v3(tenant text NOT NULL,id text NOT NULL,operator text NOT NULL,reason text NOT NULL,at timestamptz DEFAULT now(),PRIMARY KEY(tenant,id));
+ CREATE TABLE IF NOT EXISTS ${ns}.requests_v3(grant_id text REFERENCES ${ns}.grants_v3,request_id text,capability text NOT NULL,digest text NOT NULL,PRIMARY KEY(grant_id,request_id));
+ CREATE INDEX IF NOT EXISTS usage_v3 ON ${ns}.requests_v3(grant_id,capability);`
+  );
 };
-
-export const createPostgresAgentSandboxOperationStore = ({
+export function createPostgresAgentSandboxOperationStore({
   client,
   schema = "agent_sandbox",
+  results,
+  leaseMs = 300000,
 }: {
   client: AgentSandboxSqlClient;
   schema?: string;
-}): AgentSandboxOperationStore => {
+  results: Options["results"];
+  leaseMs?: number;
+}): AgentSandboxOperationStore {
   const ns = safe(schema);
+  if (!results?.save || !results.load || !client?.transaction)
+    throw Error("Protected result storage required");
   return {
-    begin: (input) =>
+    durable: true,
+    revoke: (id, tenant, operator, reason) =>
       client.transaction(async (tx) => {
-        const existing = (
-          await tx.query<{ state: string; result?: AgentSandboxResult }>(
-            `SELECT state,result FROM ${ns}.operations WHERE grant_id=$1 AND request_id=$2 FOR UPDATE`,
-            [input.grantId, input.requestId],
+        if (![id, tenant, operator, reason].every(valid))
+          throw Error("Revocation requires evidence");
+        await tx.query(
+          `INSERT INTO ${ns}.revocations_v3(tenant,id,operator,reason) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
+          [tenant, id, operator, reason],
+        );
+      }),
+    active: (b) =>
+      client.transaction(
+        async (tx) =>
+          (
+            await tx.query(
+              `SELECT 1 FROM ${ns}.grants_v3 WHERE id=$1 AND digest=$2 AND tenant=$3 AND NOT EXISTS(SELECT FROM ${ns}.revocations_v3 WHERE id=$1 AND tenant=$3)`,
+              [b.grantId, b.grantDigest, b.tenant],
+            )
+          ).rows.length === 1,
+      ),
+    begin: (b) =>
+      client.transaction(async (tx) => {
+        const id = b.grantId;
+        await tx.query(
+          `INSERT INTO ${ns}.grants_v3 VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET id=excluded.id`,
+          [id, b.tenant, b.grantDigest],
+        );
+        const grant = (
+          await tx.query(
+            `SELECT digest FROM ${ns}.grants_v3 WHERE id=$1 FOR UPDATE`,
+            [id],
           )
         ).rows[0];
-        if (existing?.state === "completed" && existing.result)
-          return { state: "completed" as const, result: existing.result };
-        if (existing) return { state: "in_progress" as const };
-        await tx.query(
-          `INSERT INTO ${ns}.capability_usage (grant_id,capability_id,uses) VALUES ($1,$2,0) ON CONFLICT DO NOTHING`,
-          [input.grantId, input.capabilityId],
-        );
-        const usage =
-          (
-            await tx.query<{ uses: number }>(
-              `SELECT uses FROM ${ns}.capability_usage WHERE grant_id=$1 AND capability_id=$2 FOR UPDATE`,
-              [input.grantId, input.capabilityId],
-            )
-          ).rows[0]?.uses ?? 0;
-        if (input.maxUses !== undefined && usage >= input.maxUses)
-          return { state: "limit_exceeded" as const };
-        await tx.query(
-          `UPDATE ${ns}.capability_usage SET uses=uses+1 WHERE grant_id=$1 AND capability_id=$2`,
-          [input.grantId, input.capabilityId],
-        );
-        await tx.query(
-          `INSERT INTO ${ns}.operations (grant_id,request_id,capability_id,state,created_at,updated_at) VALUES ($1,$2,$3,'in_progress',$4::timestamptz,$4::timestamptz)`,
-          [input.grantId, input.requestId, input.capabilityId, input.now],
-        );
-        return { state: "acquired" as const };
+        if (grant?.digest !== b.grantDigest) throw Error("Grant conflict");
+        const prior = (
+          await tx.query(
+            `SELECT digest FROM ${ns}.requests_v3 WHERE grant_id=$1 AND request_id=$2`,
+            [id, b.requestId],
+          )
+        ).rows[0];
+        if (prior) {
+          if (prior.digest !== b.requestDigest) throw Error("Request conflict");
+          return;
+        }
+        const row = (
+          await tx.query(
+            `SELECT count(*) AS n FROM ${ns}.requests_v3 WHERE grant_id=$1 AND capability=$2`,
+            [id, b.capabilityId],
+          )
+        ).rows[0];
+        if (!(Number(row?.n) < b.maxUses))
+          throw Error("Capability use limit exceeded");
+        await tx.query(`INSERT INTO ${ns}.requests_v3 VALUES($1,$2,$3,$4)`, [
+          id,
+          b.requestId,
+          b.capabilityId,
+          b.requestDigest,
+        ]);
       }),
-    complete: async (input) =>
-      (
-        await client.query(
-          `UPDATE ${ns}.operations SET state='completed',result=$3::jsonb,updated_at=$4::timestamptz WHERE grant_id=$1 AND request_id=$2 AND state='in_progress' RETURNING request_id`,
-          [
-            input.grantId,
-            input.requestId,
-            JSON.stringify(input.result),
-            input.now,
-          ],
-        )
-      ).rows.length === 1,
-    fail: async (input) => {
-      await client.query(
-        `UPDATE ${ns}.operations SET state='failed' WHERE grant_id=$1 AND request_id=$2 AND state='in_progress'`,
-        [input.grantId, input.requestId],
-      );
+    ledger(b) {
+      const ledger = createPostgresToolLedger<AgentSandboxResult>({
+        runner: client,
+        results,
+        tenant: b.tenant,
+        account: b.account,
+        leaseMs,
+      });
+      return {
+        ...ledger,
+        async resolve(review) {
+          validateReview(b, review);
+          const match = await client.transaction(
+            async (tx) =>
+              await tx.query(
+                `SELECT 1 FROM ${ns}.requests_v3 r JOIN ${ns}.grants_v3 g ON r.grant_id=g.id WHERE g.id=$1 AND g.tenant=$2 AND g.digest=$3 AND r.request_id=$4 AND r.digest=$5 AND r.capability=$6`,
+                [
+                  b.grantId,
+                  b.tenant,
+                  b.grantDigest,
+                  b.requestId,
+                  b.requestDigest,
+                  b.capabilityId,
+                ],
+              ),
+          );
+          if (!match.rows.length) throw Error("Wrong operation");
+          await ledger.resolve(review);
+        },
+      };
     },
   };
-};
+}

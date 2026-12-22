@@ -5,6 +5,38 @@
 		{
 			"changes": [
 				{
+					"kind": "breaking",
+					"migration": {
+						"instruction": "Retire old grants and reconcile locked operations. Apply the v3 schema, configure scoped authorization, protected results and Billing, and replace fetch and host adapters as documented.",
+						"manual": true
+					},
+					"summary": "Bind sandbox actions to verified ownership, isolated execution and reviewed recovery",
+					"symbols": [
+						"createAgentSandbox",
+						"AgentSandboxSqlResult",
+						"AgentSandboxSqlTransaction",
+						"AgentSandboxFetch",
+						"HttpCapability",
+						"ProcessCapability",
+						"ProcessAction",
+						"AgentSandboxReceipt",
+						"AgentSandboxOperationStore",
+						"AgentSandboxAdapter",
+						"AgentSandbox",
+						"authorizeAgentSandboxAction",
+						"createMemoryAgentSandboxOperationStore",
+						"AgentSandboxSqlClient",
+						"createPostgresAgentSandboxOperationStore",
+						"createFetchAgentSandboxAdapter"
+					]
+				}
+			],
+			"date": "2026-12-22",
+			"version": "0.3.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "added",
 					"summary": "Health checks at @absolutejs/agent-sandbox/health, for @absolutejs/health: the operation store and lost leases, grant verification (throwing, never refusing), credential resolution, and adapters by action kind (policy refusals never count). createAgentSandbox records each"
 				}

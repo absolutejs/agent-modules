@@ -31,7 +31,7 @@ export const manifest = defineManifest()({
   },
   integration: {
     description:
-      "The host must issue narrow expiring grants and bind only the HTTP, filesystem, process, and credential adapters its isolation boundary can enforce.",
+      "Bind verified run ownership, protected Reliability results, revocation and Billing policies. Use Egress HTTPS, Linux workspaces and isolated Docker actions. Review uncertain actions before recovery.",
     mode: "code-first",
   },
   settings: Type.Object({}),

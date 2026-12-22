@@ -35,10 +35,32 @@ const grant = {
   ],
 };
 
+const host = {
+  scope: { actor: grant.actor, agent: grant.agent, runId: grant.runId },
+  mode: "synthetic" as const,
+  authorize: async () => ({
+    kind: "no-cost" as const,
+    authorizationId: crypto.randomUUID(),
+    expiresAt: Date.parse(grant.expiresAt),
+  }),
+  checkActive: async () => true,
+  project: (x: unknown) => x ?? null,
+};
+const fixture = ({
+  fetch,
+}: {
+  fetch: (url: string, init: RequestInit) => Promise<Response>;
+}) =>
+  createFetchAgentSandboxAdapter({
+    fixtures: {
+      resolver: async () => ["8.8.8.8"],
+      transport: (req) => fetch(req.url, req),
+    },
+  });
 describe("agent sandbox", () => {
   test("injects credentials internally and replays an idempotent result once", async () => {
     let calls = 0;
-    const adapter = createFetchAgentSandboxAdapter({
+    const adapter = fixture({
       fetch: async (_url, init) => {
         calls += 1;
         expect(new Headers(init?.headers).get("authorization")).toBe(
@@ -48,6 +70,7 @@ describe("agent sandbox", () => {
       },
     });
     const sandbox = createAgentSandbox({
+      ...host,
       store: createMemoryAgentSandboxOperationStore(),
       adapters: { http: adapter },
       verifyGrant: () => true,
@@ -72,6 +95,7 @@ describe("agent sandbox", () => {
   test("denies origin, method, path, and exhausted use limits before execution", async () => {
     let calls = 0;
     const sandbox = createAgentSandbox({
+      ...host,
       store: createMemoryAgentSandboxOperationStore(),
       adapters: {
         http: {
@@ -95,7 +119,7 @@ describe("agent sandbox", () => {
           method: "POST",
         },
       }),
-    ).rejects.toThrow("origin");
+    ).rejects.toThrow("Sandbox action denied");
     await sandbox.execute({
       grant,
       action: {
@@ -117,12 +141,13 @@ describe("agent sandbox", () => {
           method: "POST",
         },
       }),
-    ).rejects.toThrow("limit");
+    ).rejects.toThrow("Sandbox action denied");
     expect(calls).toBe(1);
   });
 
   test("binds credential aliases to exact safe destinations", async () => {
     const sandbox = createAgentSandbox({
+      ...host,
       store: createMemoryAgentSandboxOperationStore(),
       adapters: { http: { execute: async () => undefined } },
       verifyGrant: () => true,
@@ -141,7 +166,7 @@ describe("agent sandbox", () => {
           credentials: { host: "service-token" },
         },
       }),
-    ).rejects.toThrow("target header is denied");
+    ).rejects.toThrow("Sandbox action denied");
     await expect(
       sandbox.execute({
         grant,
@@ -154,12 +179,13 @@ describe("agent sandbox", () => {
           credentials: { "x-api-key": "service-token" },
         },
       }),
-    ).rejects.toThrow("binding is not granted");
+    ).rejects.toThrow("Sandbox action denied");
   });
 
   test("does not replay an ambiguous adapter failure", async () => {
     let calls = 0;
     const sandbox = createAgentSandbox({
+      ...host,
       store: createMemoryAgentSandboxOperationStore(),
       adapters: {
         http: {
@@ -181,10 +207,10 @@ describe("agent sandbox", () => {
       method: "POST",
     };
     await expect(sandbox.execute({ grant, action })).rejects.toThrow(
-      "connection lost",
+      "Sandbox action denied",
     );
     await expect(sandbox.execute({ grant, action })).rejects.toThrow(
-      "already in progress",
+      "Sandbox action denied",
     );
     expect(calls).toBe(1);
   });
@@ -217,9 +243,10 @@ describe("health", () => {
     overrides: Partial<Parameters<typeof createAgentSandbox>[0]>,
   ) =>
     createAgentSandbox({
+      ...host,
       store: createMemoryAgentSandboxOperationStore(),
       adapters: {
-        http: createFetchAgentSandboxAdapter({
+        http: fixture({
           fetch: async () => new Response("ok"),
         }),
       },
@@ -257,7 +284,7 @@ describe("health", () => {
     await thrice(
       sandboxWith({
         adapters: {
-          http: createFetchAgentSandboxAdapter({
+          http: fixture({
             fetch: async () =>
               new Response(null, {
                 headers: { location: "https://elsewhere.example" },
@@ -272,7 +299,7 @@ describe("health", () => {
     });
     await thrice(
       sandboxWith({
-        adapters: { http: createFetchAgentSandboxAdapter({ fetch: refused }) },
+        adapters: { http: fixture({ fetch: refused }) },
       }),
     );
     expect(await run("agent_sandbox_adapters")).toMatchObject({

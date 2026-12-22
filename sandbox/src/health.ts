@@ -11,7 +11,7 @@
  * store, each grant verification, each credential it resolves and each
  * action an adapter runs (by action kind). A grant found invalid, a use
  * limit, an action already running, and sandbox policy refusing a redirect
- * or an oversized answer don't count; a completion that lost its lease does.
+ * or an oversized answer don't count.
  * Messages name action kinds, methods and counts only: never a grant, run,
  * URL or credential.
  */

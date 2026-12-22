@@ -4,3 +4,5 @@ export * from "./memory";
 export * from "./postgres";
 export * from "./broker";
 export * from "./adapters";
+export { sandboxBinding, digest as sandboxDigest } from "./binding";
+export * from "./linux";

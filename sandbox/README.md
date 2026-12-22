@@ -1,28 +1,57 @@
 # @absolutejs/agent-sandbox
 
-Deny-by-default capability sandboxing for agent actions. Grants are scoped to
-one durable run and one signed agent identity, expire, carry per-capability use
-limits, and are verified through an issuer-agnostic callback.
+Sandbox 0.3 mediates agent actions under an expiring grant. Create one broker per verified run. Keep its scope, adapters, keys, review APIs and result store on the trusted server. Never run untrusted JavaScript inside the supervisor.
 
-HTTP access is restricted by origin, method, path, body/response size, and
-credential binding. Each broker alias is bound to an exact header or process
-input name; transport-controlled headers and process-loader variables remain
-denied even if requested. Filesystem access uses boundary-safe absolute roots. Process
-access uses exact executable allowlists, argument prefixes, working roots,
-timeouts, and output limits. Credentials are resolved inside adapters and never
-returned to the agent.
+## Migrating from 0.2
 
-The broker persists an operation before executing it. Repeating the same
-`grantId + requestId` returns the recorded result instead of repeating the
-external action. Use the Postgres store in production or the memory store in
-tests. The built-in fetch adapter rejects redirects so an allowed origin cannot
-bounce an agent to an ungranted destination.
+1. Stop old workers, reconcile unfinished operations with their providers and retire old grants at the issuer. Apply `agentSandboxPostgresSchemaSql()` in a transaction after a backup. It installs Reliability's shared tool tables and Sandbox v3 grant, usage and revocation records. It blocks grant IDs found in the old operations and capability usage tables. Restrict access to historical plaintext and archive it under your retention policy. Never replay or copy it into the new ledger.
+2. Implement a Reliability-compatible transaction runner on one PostgreSQL database. Supply protected, read-after-write result storage with save(key, value) and load(key). Retain objects through the replay horizon. Reliability verifies the stored digest. The memory store is only for explicit synthetic fixtures.
+3. Replace wildcard HTTP grants, raw fetch callbacks, process credentials and argument prefixes. Grant exact HTTPS origins, uppercase methods and canonical paths. HTTP allows only accept, content-type, if-match and if-none-match caller headers. Bind authorization or x-api-key to approved aliases. Use lowercase names. Egress validates all resolved addresses, pins the TLS connection and refuses redirects. A fixture transport requires synthetic mode. Responses expose status and body to the host projector. The agent receives only projected JSON. Literal credential echoes are refused. Encoded or transformed secrets require a host allowlist.
+4. Install Agent 0.46 if using the facade. Run standalone Doctor 0.69 with `--agent-sandbox --production` or `--agent` for facade imports. Stop workers and reconcile claims before rollback. Earlier binaries cannot safely interpret these operations.
 
-An adapter failure is deliberately left locked for reconciliation: the remote
-system may have accepted the effect before the error reached the broker, so an
-automatic retry would risk duplication. Filesystem adapters must resolve
-symlinks/real paths before access; process adapters must enforce the grant's
-timeout and output ceilings at the operating-system boundary.
+## Trusted host wiring
+
+```ts
+const store = createPostgresAgentSandboxOperationStore({
+  client: transactionRunner,
+  results: protectedObjects,
+});
+const broker = createAgentSandbox({
+  scope: { actor, agent, runId },
+  store,
+  adapters: { http: createFetchAgentSandboxAdapter() },
+  verifyGrant: verifySignedGrant,
+  authorize: approveExactAction,
+  checkActive: checkRunAndRevocation,
+  resolveCredential: readScopedHttpSecret,
+  project(value) {
+    const status = (value as { status?: unknown }).status;
+    if (typeof status !== "number") throw Error("Unexpected response");
+    return { status };
+  },
+});
+const result = await broker.execute({ grant, action, signal });
+```
+
+Bind actor (tenantId, userId, agentId and any delegationId), agent (descriptorId, descriptorVersion and descriptorDigest) and runId to authenticated server state. Validate issuer, proof, time and delegated rights. Issue a globally unique grant ID and immutable signed data. Use stable request IDs. A capability defaults to one use, with at most one million. A reserved request keeps its use even on failure. Reuse the exact grant and action to retrieve a completed result while still authorized. A changed request is refused. Keep the same logical action under the same IDs.
+
+The host authorize function receives the exact grant, action, computed binding and any outer Billing permit. Require a fresh authorizationId and expiresAt in epoch milliseconds. Return kind "no-cost" only for trusted free work. For kind "paid", supply a durable Billing 0.27 policy with the same authorizationId, an enforced maximum and independent final usage evidence. Apply Billing's spend schema and configure the provider budget first. Have Billing approve the exact request and return binding.requestDigest. For kind "execution", verify the enclosing Execution authorization and supply its permitId and authorizationId. Its requestDigest must match the sandbox action. Do not open another paid run.
+
+checkActive must verify current permissions, revocation and run status for the exact authorization. Revoke a grant durably with store.revoke(grantId, tenantId, operator, reason). Active work receives an abort signal. Cancellation cannot reverse accepted work. Custom adapters require an explicit verifyIsolation implementation in production. They must enforce resource bounds, honor the signal and await beforeDispatch immediately before any external effect. Custom adapters and their isolation checks are trusted code.
+
+## Recovery
+
+Compute `b = sandboxBinding(grant, action, scope)` from the verified original request. On the trusted operator service, inspect `await store.ledger(b).pending()` for the matching event.eventId equal to b.businessKey. Pending rows may take until lease expiry to appear. Fence old workers and verify ownership, the exact attempt, provider evidence and Billing status. Never treat a timeout as proof of no effect.
+
+Call `store.ledger(b).resolve` with businessKey, the returned reviewId, authenticated actor, reason, evidence and decision. Use "confirm" with the verified projected result and exact receipt, or "no-effect" after verified non-application. A new attempt then needs a new authorization ID and, for paid work, a fresh Billing run. Nothing is automatically replayed. Keep unresolved work held if evidence is missing. Use stable server keys to retain protected results and grant history.
+
+## Linux adapters
+
+- Build `native/workspace.c` on Linux 5.6 or later with `cc -O2 -Wall -Wextra -Werror -o /opt/agent-workspace native/workspace.c`. Install it outside the workspace, owned by a trusted administrator without setuid. Supply `createLinuxWorkspaceAdapter({ root, helper })` with absolute paths. Run the supervisor as an unprivileged account. Its private root and any pre-provisioned directories must be owned by that account with mode 0700. Use one private filesystem with quotas and no concurrent untrusted local writers. Tenant and run IDs determine the directory. File paths are virtual absolute paths. The helper uses openat2, refuses links and mount crossings, returns base64 reads and commits bounded writes by rename and fsync. Parent directories must exist. Reconcile any abandoned temporary files before removal.
+- Use `createLinuxProcessAdapter({ image, supervisor })` with a preloaded, audited image pinned by SHA-256 digest and a stable supervisor label. Scope each process grant to that image, exact executable paths, exact argument vectors and working directories. Approve only fixed, reviewed commands. Images must include /usr/bin/timeout supporting -s KILL, have no declared volumes and no environment beyond PATH. The supervisor requires trusted local Docker access at /var/run/docker.sock, Linux cgroup v2 and seccomp. Never pass Docker access to an agent. The isolated command runs as UID/GID 65534 without networking beyond loopback, host mounts, process secrets, added privileges or writable root. Defaults are 64 MiB, 0.25 CPU, 16 processes, five seconds and 64 KiB of combined output. Containers share the host kernel. Use a stronger boundary for hostile workloads. Call adapter.reap() on startup and periodically to remove expired containers after supervisor loss. Keep each supervisor label exclusive.
+- HTTP and filesystem byte limits default to 1 MiB and cap at 4 MiB. Projected JSON defaults to 1 MiB, including base64 overhead. Broker timeout defaults to 30 seconds and caps at two minutes. Keep the ledger lease longer than the broker deadline. Set host quotas on concurrent runs, workspace disk usage and storage retention.
+
+Run `bash scripts/verifyPostgres.sh` and `bash scripts/verifyLinux.sh` with the pinned fixture images already available. These tests use synthetic data.
 
 ## Health checks
 
@@ -40,7 +69,7 @@ const checker = createHealthChecker({
 
 | Check                       | Fails when                                                                                            |
 | --------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `agent_sandbox_store`       | The operation store keeps failing, or completions keep losing their lease.                            |
+| `agent_sandbox_store`       | The operation store keeps failing.                                                                    |
 | `agent_sandbox_grants`      | `verifyGrant` keeps throwing. A grant found invalid doesn't count.                                    |
 | `agent_sandbox_credentials` | `resolveCredential` keeps failing.                                                                    |
 | `agent_sandbox_adapters`    | Degraded. An adapter keeps failing its actions. A refused redirect or oversized answer doesn't count. |

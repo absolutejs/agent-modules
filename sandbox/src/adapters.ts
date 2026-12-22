@@ -1,42 +1,104 @@
-import type { AgentSandboxAdapter, HttpCapability } from "./types";
-
-export type AgentSandboxFetch = (
-  input: string | URL | Request,
-  init?: RequestInit,
-) => Promise<Response>;
-
-const readLimited = async (response: Response, limit: number) => {
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.byteLength > limit) throw new Error("HTTP response exceeds grant");
-  return new TextDecoder().decode(bytes);
-};
-
-/** Fetch adapter with manual redirects so a granted origin cannot redirect elsewhere. */
-export const createFetchAgentSandboxAdapter = ({
-  fetch: fetcher = fetch,
-}: { fetch?: AgentSandboxFetch } = {}): AgentSandboxAdapter => ({
-  execute: async ({ capability, action, resolveCredential }) => {
-    if (capability.kind !== "http" || action.kind !== "http")
-      throw new Error("HTTP adapter received another action kind");
-    const headers = new Headers(action.headers);
-    for (const [header, alias] of Object.entries(action.credentials ?? {}))
-      headers.set(header, await resolveCredential(alias));
-    const response = await fetcher(action.url, {
-      method: action.method,
-      headers,
-      body: action.body,
-      redirect: "manual",
-    });
-    if (response.status >= 300 && response.status < 400)
-      throw new Error("HTTP redirects are denied by the sandbox adapter");
-    const body = await readLimited(
-      response,
-      (capability as HttpCapability).maxResponseBytes ?? 1_048_576,
-    );
-    return {
-      status: response.status,
-      headers: Object.fromEntries(response.headers),
-      body,
-    };
-  },
-});
+import { builtin } from "./admission";
+import {
+  createEgressFetch,
+  createEgressPolicy,
+  createPinnedHttpsTransport,
+  resolvePublicDns,
+  type EgressTransport,
+  type EgressResolver,
+} from "@absolutejs/egress";
+import { authorizeAgentSandboxAction } from "./policy";
+import type { AgentSandboxAdapter } from "./types";
+export function createFetchAgentSandboxAdapter(
+  options: {
+    fixtures?: { transport: EgressTransport; resolver: EgressResolver };
+  } = {},
+): AgentSandboxAdapter {
+  const { fixtures } = options;
+  if (
+    Object.keys(options).some((k) => k !== "fixtures") ||
+    (fixtures && (!fixtures.transport || !fixtures.resolver))
+  )
+    throw Error("Use pinned Egress");
+  return builtin({
+    syntheticOnly: !!fixtures,
+    async execute({
+      capability,
+      action,
+      signal,
+      beforeDispatch,
+      resolveCredential,
+    }) {
+      if (capability.kind !== "http" || action.kind !== "http")
+        throw Error("HTTP adapter received another action kind");
+      authorizeAgentSandboxAction(capability, action);
+      const url = new URL(action.url);
+      const maxResponseBytes = capability.maxResponseBytes ?? 1048576;
+      const transport =
+        fixtures?.transport ?? createPinnedHttpsTransport({ maxResponseBytes });
+      let redirected = false,
+        credentialError: unknown;
+      const request = createEgressFetch({
+        maxResponseBytes,
+        maxRequestBytes: capability.maxRequestBytes ?? 1048576,
+        maxRedirects: 0,
+        policy: createEgressPolicy({
+          allowedHosts: [url.hostname],
+          allowedPorts: [Number(url.port || 443)],
+          allowedMethods: [action.method],
+          resolver: fixtures?.resolver ?? resolvePublicDns,
+        }),
+        credentials: async () => {
+          const entries: Array<[string, string]> = [];
+          for (const [header, alias] of Object.entries(
+            action.credentials ?? {},
+          ))
+            entries.push([
+              header,
+              await resolveCredential(alias).catch((e) => {
+                credentialError = e;
+                throw e;
+              }),
+            ]);
+          return Object.fromEntries(entries);
+        },
+        transport: async (req, decision, limits) => {
+          await beforeDispatch();
+          req.signal.throwIfAborted();
+          const response = await transport(req, decision, limits);
+          if (response.status >= 300 && response.status < 400) {
+            redirected = true;
+            void response.body?.cancel().catch(() => {});
+            throw Error("Redirect denied");
+          }
+          return response;
+        },
+      });
+      try {
+        const response = await request(url, {
+          method: action.method,
+          body:
+            action.body === undefined
+              ? undefined
+              : typeof action.body === "string"
+                ? action.body
+                : new Uint8Array(action.body),
+          headers: action.headers,
+          signal,
+          redirect: "manual",
+        });
+        return { status: response.status, body: await response.text() };
+      } catch (error) {
+        if (credentialError) throw credentialError;
+        if (
+          error instanceof Error &&
+          error.message === "Response exceeds byte limit"
+        )
+          throw Error("HTTP response exceeds grant");
+        if (redirected)
+          throw Error("HTTP redirects are denied by the sandbox adapter");
+        throw error;
+      }
+    },
+  });
+}

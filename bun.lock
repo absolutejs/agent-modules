@@ -166,9 +166,12 @@
     },
     "sandbox": {
       "name": "@absolutejs/agent-sandbox",
-      "version": "0.2.5",
+      "version": "0.3.0",
       "dependencies": {
+        "@absolutejs/billing": "^0.27.0",
+        "@absolutejs/egress": "^0.4.2",
         "@absolutejs/manifest": "^0.10.0",
+        "@absolutejs/reliability": "^0.2.3",
         "typebox": "^1.4.8",
       },
       "devDependencies": {
