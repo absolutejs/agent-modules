@@ -1,3 +1,4 @@
+import { tablesOf, type AgentRuntimeTables } from "./tables";
 import { addUsage, budgetExceeded } from "./budget";
 import type { AgentRun, AgentRuntimeStore, AgentStep } from "./types";
 
@@ -14,16 +15,12 @@ export type AgentRuntimeSqlClient = AgentRuntimeSqlTransaction & {
   ): Promise<Value>;
 };
 
-const safe = (value: string) => {
-  if (!/^[a-z_][a-z0-9_]*$/i.test(value))
-    throw new Error("Invalid SQL namespace");
-  return value;
-};
-
-export const agentRuntimePostgresSchemaSql = (schema = "agent_runtime") => {
-  const ns = safe(schema);
-  return `CREATE SCHEMA IF NOT EXISTS ${ns};
-CREATE TABLE IF NOT EXISTS ${ns}.runs (
+export const agentRuntimePostgresSchemaSql = (
+  schema: AgentRuntimeTables = "agent_runtime",
+) => {
+  const { at, create, own } = tablesOf(schema);
+  return `${create}
+CREATE TABLE IF NOT EXISTS ${at}runs (
   id text PRIMARY KEY,
   document jsonb NOT NULL,
   status text NOT NULL,
@@ -35,10 +32,10 @@ CREATE TABLE IF NOT EXISTS ${ns}.runs (
   created_at timestamptz NOT NULL,
   updated_at timestamptz NOT NULL
 );
-CREATE INDEX IF NOT EXISTS agent_runs_due_idx ON ${ns}.runs (status, wake_at, lease_expires_at, created_at);
-CREATE INDEX IF NOT EXISTS agent_runs_actor_idx ON ${ns}.runs ((document->'actor'->>'tenantId'), (document->'actor'->>'userId'), created_at DESC);
-CREATE TABLE IF NOT EXISTS ${ns}.steps (
-  run_id text NOT NULL REFERENCES ${ns}.runs(id) ON DELETE CASCADE,
+CREATE INDEX IF NOT EXISTS ${own}agent_runs_due_idx ON ${at}runs (status, wake_at, lease_expires_at, created_at);
+CREATE INDEX IF NOT EXISTS ${own}agent_runs_actor_idx ON ${at}runs ((document->'actor'->>'tenantId'), (document->'actor'->>'userId'), created_at DESC);
+CREATE TABLE IF NOT EXISTS ${at}steps (
+  run_id text NOT NULL REFERENCES ${at}runs(id) ON DELETE CASCADE,
   sequence integer NOT NULL,
   id text NOT NULL UNIQUE,
   kind text NOT NULL,
@@ -47,7 +44,7 @@ CREATE TABLE IF NOT EXISTS ${ns}.steps (
   created_at timestamptz NOT NULL,
   PRIMARY KEY (run_id, sequence)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS agent_steps_idempotency_idx ON ${ns}.steps (run_id, idempotency_key, kind) WHERE idempotency_key IS NOT NULL;`;
+CREATE UNIQUE INDEX IF NOT EXISTS ${own}agent_steps_idempotency_idx ON ${at}steps (run_id, idempotency_key, kind) WHERE idempotency_key IS NOT NULL;`;
 };
 
 type RunRow = { document: AgentRun };
@@ -69,12 +66,12 @@ export const createPostgresAgentRuntimeStore = ({
   schema = "agent_runtime",
 }: {
   client: AgentRuntimeSqlClient;
-  schema?: string;
+  schema?: AgentRuntimeTables;
 }): AgentRuntimeStore => {
-  const ns = safe(schema);
+  const { at } = tablesOf(schema);
   const update = async (tx: AgentRuntimeSqlTransaction, run: AgentRun) => {
     const result = await tx.query<RunRow>(
-      `UPDATE ${ns}.runs SET document=$1::jsonb,status=$2,version=$3,wake_at=$4::timestamptz,lease_owner=$5,lease_expires_at=$6::timestamptz,cancel_requested_at=$7::timestamptz,updated_at=$8::timestamptz WHERE id=$9 RETURNING document`,
+      `UPDATE ${at}runs SET document=$1::jsonb,status=$2,version=$3,wake_at=$4::timestamptz,lease_owner=$5,lease_expires_at=$6::timestamptz,cancel_requested_at=$7::timestamptz,updated_at=$8::timestamptz WHERE id=$9 RETURNING document`,
       saved(run),
     );
     return result.rows[0]?.document;
@@ -82,7 +79,7 @@ export const createPostgresAgentRuntimeStore = ({
   return {
     createRun: async (run) => {
       await client.query(
-        `INSERT INTO ${ns}.runs (id,document,status,version,wake_at,lease_owner,lease_expires_at,cancel_requested_at,created_at,updated_at) VALUES ($1,$2::jsonb,$3,$4,$5,$6,$7,$8,$9::timestamptz,$10::timestamptz)`,
+        `INSERT INTO ${at}runs (id,document,status,version,wake_at,lease_owner,lease_expires_at,cancel_requested_at,created_at,updated_at) VALUES ($1,$2::jsonb,$3,$4,$5,$6,$7,$8,$9::timestamptz,$10::timestamptz)`,
         [
           run.id,
           JSON.stringify(run),
@@ -100,7 +97,7 @@ export const createPostgresAgentRuntimeStore = ({
     getRun: async (id) =>
       (
         await client.query<RunRow>(
-          `SELECT document FROM ${ns}.runs WHERE id=$1`,
+          `SELECT document FROM ${at}runs WHERE id=$1`,
           [id],
         )
       ).rows[0]?.document,
@@ -118,7 +115,7 @@ export const createPostgresAgentRuntimeStore = ({
       const where = filters.length ? ` WHERE ${filters.join(" AND ")}` : "";
       return (
         await client.query<RunRow>(
-          `SELECT document FROM ${ns}.runs${where} ORDER BY created_at DESC, id DESC LIMIT $${params.length}`,
+          `SELECT document FROM ${at}runs${where} ORDER BY created_at DESC, id DESC LIMIT $${params.length}`,
           params,
         )
       ).rows.map((row) => row.document);
@@ -126,14 +123,14 @@ export const createPostgresAgentRuntimeStore = ({
     listSteps: async (runId) =>
       (
         await client.query<StepRow>(
-          `SELECT document FROM ${ns}.steps WHERE run_id=$1 ORDER BY sequence`,
+          `SELECT document FROM ${at}steps WHERE run_id=$1 ORDER BY sequence`,
           [runId],
         )
       ).rows.map((row) => row.document),
     claimDue: async ({ workerId, now, leaseExpiresAt }) =>
       client.transaction(async (tx) => {
         const result = await tx.query<RunRow>(
-          `SELECT document FROM ${ns}.runs WHERE ((cancel_requested_at IS NULL OR document->>'pendingStep' IS NOT NULL) AND (status='queued' OR (status='waiting' AND wake_at <= $1::timestamptz))) OR (status='running' AND lease_expires_at <= $1::timestamptz) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1`,
+          `SELECT document FROM ${at}runs WHERE ((cancel_requested_at IS NULL OR document->>'pendingStep' IS NOT NULL) AND (status='queued' OR (status='waiting' AND wake_at <= $1::timestamptz))) OR (status='running' AND lease_expires_at <= $1::timestamptz) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1`,
           [now],
         );
         const run = result.rows[0]?.document;
@@ -158,7 +155,7 @@ export const createPostgresAgentRuntimeStore = ({
       client.transaction(async (tx) => {
         const run = (
           await tx.query<RunRow>(
-            `SELECT document FROM ${ns}.runs WHERE id=$1 AND version=$2 AND lease_owner=$3 AND status='running' FOR UPDATE`,
+            `SELECT document FROM ${at}runs WHERE id=$1 AND version=$2 AND lease_owner=$3 AND status='running' FOR UPDATE`,
             [runId, expectedVersion, workerId],
           )
         ).rows[0]?.document;
@@ -175,7 +172,7 @@ export const createPostgresAgentRuntimeStore = ({
       client.transaction(async (tx) => {
         const run = (
           await tx.query<RunRow>(
-            `SELECT document FROM ${ns}.runs WHERE id=$1 AND version=$2 AND lease_owner=$3 AND status='running' FOR UPDATE`,
+            `SELECT document FROM ${at}runs WHERE id=$1 AND version=$2 AND lease_owner=$3 AND status='running' FOR UPDATE`,
             [runId, expectedVersion, workerId],
           )
         ).rows[0]?.document;
@@ -188,7 +185,7 @@ export const createPostgresAgentRuntimeStore = ({
         const exceeded = budgetExceeded(run.budget, run.usage, step.usage);
         if (exceeded) throw new Error(`Agent budget exceeded: ${exceeded}`);
         const inserted = await tx.query(
-          `INSERT INTO ${ns}.steps (run_id,sequence,id,kind,idempotency_key,document,created_at) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::timestamptz) ON CONFLICT DO NOTHING RETURNING id`,
+          `INSERT INTO ${at}steps (run_id,sequence,id,kind,idempotency_key,document,created_at) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::timestamptz) ON CONFLICT DO NOTHING RETURNING id`,
           [
             runId,
             step.sequence,
@@ -226,7 +223,7 @@ export const createPostgresAgentRuntimeStore = ({
         if (workerId) params.push(workerId);
         const run = (
           await tx.query<RunRow>(
-            `SELECT document FROM ${ns}.runs WHERE id=$1 AND version=$2${owner} FOR UPDATE`,
+            `SELECT document FROM ${at}runs WHERE id=$1 AND version=$2${owner} FOR UPDATE`,
             params,
           )
         ).rows[0]?.document;
@@ -254,7 +251,7 @@ export const createPostgresAgentRuntimeStore = ({
       client.transaction(async (tx) => {
         const run = (
           await tx.query<RunRow>(
-            `SELECT document FROM ${ns}.runs WHERE id=$1 FOR UPDATE`,
+            `SELECT document FROM ${at}runs WHERE id=$1 FOR UPDATE`,
             [runId],
           )
         ).rows[0]?.document;
@@ -300,7 +297,7 @@ export async function migrateAgentRunOwner(
   },
   schema = "agent_runtime",
 ) {
-  const ns = safe(schema);
+  const { at } = tablesOf(schema);
   const { runId, version, tenantId, userId, operator, evidence } = review;
   if (
     !Number.isSafeInteger(version) ||
@@ -313,7 +310,7 @@ export async function migrateAgentRunOwner(
   await client.transaction(async (tx) => {
     const run = (
       await tx.query<RunRow>(
-        `SELECT document FROM ${ns}.runs WHERE id=$1 AND version=$2 FOR UPDATE`,
+        `SELECT document FROM ${at}runs WHERE id=$1 AND version=$2 FOR UPDATE`,
         [runId, version],
       )
     ).rows[0]?.document;
@@ -328,7 +325,7 @@ export async function migrateAgentRunOwner(
       throw Error("Run review conflict");
     const step = (
       await tx.query<StepRow>(
-        `SELECT document FROM ${ns}.steps WHERE run_id=$1 ORDER BY sequence DESC LIMIT 1`,
+        `SELECT document FROM ${at}steps WHERE run_id=$1 ORDER BY sequence DESC LIMIT 1`,
         [runId],
       )
     ).rows[0]?.document;
@@ -338,10 +335,10 @@ export async function migrateAgentRunOwner(
     )
       throw Error("Reconcile terminal effect first");
     await tx.query(
-      `CREATE TABLE IF NOT EXISTS ${ns}.ownership_reviews(run_id text PRIMARY KEY, operator_id text NOT NULL,evidence text NOT NULL, previous_version integer NOT NULL, tenant_id text NOT NULL,user_id text NOT NULL,reviewed_at timestamptz DEFAULT now())`,
+      `CREATE TABLE IF NOT EXISTS ${at}ownership_reviews(run_id text PRIMARY KEY, operator_id text NOT NULL,evidence text NOT NULL, previous_version integer NOT NULL, tenant_id text NOT NULL,user_id text NOT NULL,reviewed_at timestamptz DEFAULT now())`,
     );
     await tx.query(
-      `INSERT INTO ${ns}.ownership_reviews(run_id,operator_id,evidence,previous_version,tenant_id,user_id) VALUES ($1,$2,$3,$4,$5,$6)`,
+      `INSERT INTO ${at}ownership_reviews(run_id,operator_id,evidence,previous_version,tenant_id,user_id) VALUES ($1,$2,$3,$4,$5,$6)`,
       [runId, operator, evidence, version, tenantId, userId],
     );
     const next = {
@@ -351,7 +348,7 @@ export async function migrateAgentRunOwner(
       ...(step?.kind === "effect.requested" ? { pendingStep: step.id } : {}),
     };
     await tx.query(
-      `UPDATE ${ns}.runs SET document=$2::text::jsonb,version=version+1 WHERE id=$1`,
+      `UPDATE ${at}runs SET document=$2::text::jsonb,version=version+1 WHERE id=$1`,
       [runId, JSON.stringify(next)],
     );
   });

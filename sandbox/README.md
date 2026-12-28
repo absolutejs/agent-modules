@@ -131,3 +131,18 @@ Release maintainers build with Zig 0.17.1, ZIG_LIB_DIR pointing at its lib
 directory and python3 scripts/bundle.py /secure/signing-key. The detached
 Ed25519 manifests bind architecture, version, source, binary and image
 digests. Verify npm provenance and trust the pinned package before use.
+
+## Apps that may not create schemas
+
+On a shared database an app usually owns one schema and may not make more. Pass
+a prefix instead of a schema name, to the SQL and to every store:
+
+```ts
+const tables = { prefix: "sandbox" };
+
+agentSandboxPostgresSchemaSql(tables);
+// and `schema: tables` when you create a store
+```
+
+The tables are then made in the connection's own schema, as `sandbox_…`. A prefix
+is at most 16 lowercase letters, digits and underscores.

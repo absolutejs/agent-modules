@@ -1,9 +1,11 @@
+import { tablesOf, type AgentMemoryTables } from "./tables";
 import { sql } from "drizzle-orm";
 import {
   customType,
   index,
   integer,
   pgSchema,
+  pgTable,
   text,
   timestamp,
   uniqueIndex,
@@ -24,14 +26,16 @@ const portableJsonb = customType<{ data: unknown; driverData: unknown }>({
 });
 import {
   createPostgresAgentMemoryStore,
-  namespaceOf,
   type AgentMemorySqlTransaction,
 } from "./postgres";
 import { primaryKey } from "drizzle-orm/pg-core";
-export const agentMemoryDrizzleSchema = (namespace = "agent_memory_v3") => {
-  const schema = pgSchema(namespaceOf(namespace));
-  const records = schema.table(
-    "records",
+export const agentMemoryDrizzleSchema = (
+  namespace: AgentMemoryTables = "agent_memory_v3",
+) => {
+  const { own, schema } = tablesOf(namespace);
+  const table = (schema ? pgSchema(schema).table : pgTable) as typeof pgTable;
+  const records = table(
+    `${own}records`,
     {
       authors: portableJsonb().notNull(),
       agent_id: text().notNull().default(""),
@@ -47,7 +51,7 @@ export const agentMemoryDrizzleSchema = (namespace = "agent_memory_v3") => {
       version: integer().notNull(),
     },
     (table) => [
-      uniqueIndex("agent_memory_scope_key_idx").on(
+      uniqueIndex(`${own}agent_memory_scope_key_idx`).on(
         table.tenant_id,
         table.namespace,
         table.user_id,
@@ -55,14 +59,17 @@ export const agentMemoryDrizzleSchema = (namespace = "agent_memory_v3") => {
         table.run_id,
         table.memory_key,
       ),
-      index("agent_memory_expiry_idx")
+      index(`${own}agent_memory_expiry_idx`)
         .on(table.expires_at)
         .where(sql`${table.expires_at} is not null`),
-      index("agent_memory_subject_idx").on(table.tenant_id, table.user_id),
+      index(`${own}agent_memory_subject_idx`).on(
+        table.tenant_id,
+        table.user_id,
+      ),
     ],
   );
-  const requests = schema.table(
-    "requests",
+  const requests = table(
+    `${own}requests`,
     {
       tenant_id: text().notNull(),
       request_id: text().notNull(),
@@ -72,17 +79,17 @@ export const agentMemoryDrizzleSchema = (namespace = "agent_memory_v3") => {
     },
     (t) => [
       primaryKey({ columns: [t.tenant_id, t.request_id] }),
-      index("memory_request_record_idx").on(t.record_id),
+      index(`${own}memory_request_record_idx`).on(t.record_id),
     ],
   );
-  const policies = schema.table("policies", {
+  const policies = table(`${own}policies`, {
     tenant_id: text().primaryKey(),
     epoch: text().notNull(),
     destination: text().notNull(),
     generation: integer().notNull().default(0),
   });
-  const outbox = schema.table(
-    "outbox",
+  const outbox = table(
+    `${own}outbox`,
     {
       tenant_id: text().notNull(),
       id: text().primaryKey(),
@@ -92,12 +99,12 @@ export const agentMemoryDrizzleSchema = (namespace = "agent_memory_v3") => {
         .notNull()
         .default(sql`clock_timestamp()`),
     },
-    (t) => [index("memory_outbox_idx").on(t.tenant_id, t.queued_at)],
+    (t) => [index(`${own}memory_outbox_idx`).on(t.tenant_id, t.queued_at)],
   );
-  const identities = schema.table("identities", {
+  const identities = table(`${own}identities`, {
     digest: text().primaryKey(),
   });
-  const quarantine = schema.table("quarantine", {
+  const quarantine = table(`${own}quarantine`, {
     digest: text().primaryKey(),
   });
   return { records, requests, policies, outbox, identities, quarantine };
@@ -121,7 +128,7 @@ function bridge(db: Pick<AnyPgDatabase, "execute">): AgentMemorySqlTransaction {
 }
 export const createDrizzleAgentMemoryStore = <DB extends AnyPgDatabase>(
   db: DB,
-  options: { namespace?: string } = {},
+  options: { namespace?: AgentMemoryTables } = {},
 ): AgentMemoryStore =>
   createPostgresAgentMemoryStore({
     schema: options.namespace,

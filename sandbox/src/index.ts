@@ -11,3 +11,4 @@ export {
   type WorkspaceQuota,
 } from "./linux";
 export * from "./managed";
+export type { AgentSandboxTables } from "./tables";

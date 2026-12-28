@@ -98,3 +98,18 @@ whose outcome is missing cannot run again. Resolve Billing first, then supply
 recoverDriver with the verified transition, operator and evidence reference.
 Protect the step store as sensitive application data. Stop workers before
 rolling back and never run older binaries against unresolved records.
+
+## Apps that may not create schemas
+
+On a shared database an app usually owns one schema and may not make more. Pass
+a prefix instead of a schema name, to the SQL and to every store:
+
+```ts
+const tables = { prefix: "runtime" };
+
+agentRuntimePostgresSchemaSql(tables);
+// and `schema: tables` when you create a store
+```
+
+The tables are then made in the connection's own schema, as `runtime_…`. A prefix
+is at most 16 lowercase letters, digits and underscores.

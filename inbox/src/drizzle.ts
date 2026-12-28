@@ -1,9 +1,11 @@
+import { tablesOf, type AgentInboxTables } from "./tables";
 import { sql } from "drizzle-orm";
 import {
   bigint,
   index,
   jsonb,
   pgSchema,
+  pgTable,
   primaryKey,
   text,
   type PgAsyncDatabase,
@@ -11,19 +13,19 @@ import {
 import type { AgentInboxStore, InboxRows, InboxTable } from "./types";
 import {
   createPostgresAgentInboxStore,
-  namespaceOf,
   type AgentInboxSqlTransaction,
 } from "./postgres";
 type AnyPgDatabase = PgAsyncDatabase<any, any>;
-export function agentInboxDrizzleSchema(namespace?: string) {
-  const schema = pgSchema(namespaceOf(namespace));
-  const locks = schema.table("locks", {
+export function agentInboxDrizzleSchema(namespace?: AgentInboxTables) {
+  const { own, schema } = tablesOf(namespace ?? "agent_inbox_v5");
+  const tableOf = (schema ? pgSchema(schema).table : pgTable) as typeof pgTable;
+  const locks = tableOf(`${own}locks`, {
     tenant_id: text().primaryKey(),
     generation: bigint({ mode: "bigint" }).notNull().default(0n),
   });
   function table<K extends InboxTable>(k: K) {
-    return schema.table(
-      k,
+    return tableOf(
+      `${own}${k}`,
       {
         tenant_id: text().notNull(),
         id: text().notNull(),
@@ -33,12 +35,12 @@ export function agentInboxDrizzleSchema(namespace?: string) {
         primaryKey({ columns: [t.tenant_id, t.id] }),
         ...(k === "messages"
           ? [
-              index("inbox_message_due").on(
+              index(`${own}inbox_message_due`).on(
                 t.tenant_id,
                 sql`(${t.document}->>'status')`,
                 sql`(${t.document}->>'notBefore')`,
               ),
-              index("inbox_message_origin").on(
+              index(`${own}inbox_message_origin`).on(
                 t.tenant_id,
                 sql`(${t.document}->>'origin')`,
                 sql`(${t.document}->>'subscriptionId')`,
@@ -47,7 +49,7 @@ export function agentInboxDrizzleSchema(namespace?: string) {
           : []),
         ...(k === "schedules"
           ? [
-              index("inbox_schedule_due").on(
+              index(`${own}inbox_schedule_due`).on(
                 t.tenant_id,
                 sql`(${t.document}->>'nextAt')`,
               ),
@@ -55,7 +57,7 @@ export function agentInboxDrizzleSchema(namespace?: string) {
           : []),
         ...(k === "subscriptions"
           ? [
-              index("inbox_stream").on(
+              index(`${own}inbox_stream`).on(
                 t.tenant_id,
                 sql`(${t.document}->>'source')`,
                 sql`(${t.document}->>'stream')`,
@@ -94,7 +96,7 @@ function bridge(db: Pick<AnyPgDatabase, "execute">): AgentInboxSqlTransaction {
 }
 export const createDrizzleAgentInboxStore = <DB extends AnyPgDatabase>(
   db: DB,
-  options: { namespace?: string } = {},
+  options: { namespace?: AgentInboxTables } = {},
 ): AgentInboxStore =>
   createPostgresAgentInboxStore({
     schema: options.namespace,

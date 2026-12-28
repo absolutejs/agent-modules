@@ -1,3 +1,4 @@
+import { identifierOf, tablesOf, type AgentMemoryTables } from "./tables";
 import type {
   AgentMemoryScope,
   AgentMemoryStore,
@@ -17,35 +18,31 @@ export type AgentMemorySqlClient = AgentMemorySqlTransaction & {
 };
 import { checkWrite, parts, conflict, text, sameFence, hash } from "./rules";
 import type { MemoryFence, AgentMemoryIndexJob } from "./types";
-export function namespaceOf(value = "agent_memory_v3") {
-  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(value))
-    throw Error("Invalid SQL namespace");
-  return value;
-}
-export const agentMemoryPostgresSchemaSql = (schema?: string) => {
-  const n = namespaceOf(schema);
-  return `CREATE SCHEMA IF NOT EXISTS ${n};
- DO $$ BEGIN IF to_regclass('${n}.records') IS NOT NULL AND to_regclass('${n}.policies') IS NULL THEN RAISE EXCEPTION 'Use a fresh reviewed memory schema'; END IF; END $$;
- CREATE TABLE IF NOT EXISTS ${n}.policies(tenant_id text PRIMARY KEY,epoch text NOT NULL,destination text NOT NULL,generation int NOT NULL DEFAULT 0);
- CREATE TABLE IF NOT EXISTS ${n}.records(id text PRIMARY KEY,tenant_id text NOT NULL,namespace text NOT NULL,user_id text NOT NULL DEFAULT '',agent_id text NOT NULL DEFAULT '',run_id text NOT NULL DEFAULT '',memory_key text NOT NULL,version integer NOT NULL,expires_at timestamptz,document jsonb NOT NULL,updated_at timestamptz NOT NULL,authors jsonb NOT NULL, UNIQUE (tenant_id,namespace,user_id,agent_id,run_id,memory_key));
- CREATE INDEX IF NOT EXISTS agent_memory_expiry_idx ON ${n}.records(expires_at) WHERE expires_at IS NOT NULL;
- CREATE INDEX IF NOT EXISTS agent_memory_subject_idx ON ${n}.records(tenant_id,user_id);
- CREATE TABLE IF NOT EXISTS ${n}.requests(tenant_id text NOT NULL,request_id text NOT NULL,binding text,record_id text,version int,PRIMARY KEY(tenant_id,request_id));
- CREATE INDEX IF NOT EXISTS memory_request_record_idx ON ${n}.requests(record_id);
- CREATE TABLE IF NOT EXISTS ${n}.identities(digest text PRIMARY KEY);
- CREATE TABLE IF NOT EXISTS ${n}.outbox(tenant_id text NOT NULL,id text PRIMARY KEY,version int NOT NULL,operation text NOT NULL,queued_at timestamptz NOT NULL DEFAULT clock_timestamp());
- CREATE INDEX IF NOT EXISTS memory_outbox_idx ON ${n}.outbox(tenant_id,queued_at);
- CREATE TABLE IF NOT EXISTS ${n}.quarantine(digest text PRIMARY KEY);`;
+export const namespaceOf = (value = "agent_memory_v3") => identifierOf(value);
+export const agentMemoryPostgresSchemaSql = (schema?: AgentMemoryTables) => {
+  const { at, create, own } = tablesOf(schema ?? "agent_memory_v3");
+  return `${create}
+ DO $$ BEGIN IF to_regclass('${at}records') IS NOT NULL AND to_regclass('${at}policies') IS NULL THEN RAISE EXCEPTION 'Use a fresh reviewed memory schema'; END IF; END $$;
+ CREATE TABLE IF NOT EXISTS ${at}policies(tenant_id text PRIMARY KEY,epoch text NOT NULL,destination text NOT NULL,generation int NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS ${at}records(id text PRIMARY KEY,tenant_id text NOT NULL,namespace text NOT NULL,user_id text NOT NULL DEFAULT '',agent_id text NOT NULL DEFAULT '',run_id text NOT NULL DEFAULT '',memory_key text NOT NULL,version integer NOT NULL,expires_at timestamptz,document jsonb NOT NULL,updated_at timestamptz NOT NULL,authors jsonb NOT NULL, UNIQUE (tenant_id,namespace,user_id,agent_id,run_id,memory_key));
+ CREATE INDEX IF NOT EXISTS ${own}agent_memory_expiry_idx ON ${at}records(expires_at) WHERE expires_at IS NOT NULL;
+ CREATE INDEX IF NOT EXISTS ${own}agent_memory_subject_idx ON ${at}records(tenant_id,user_id);
+ CREATE TABLE IF NOT EXISTS ${at}requests(tenant_id text NOT NULL,request_id text NOT NULL,binding text,record_id text,version int,PRIMARY KEY(tenant_id,request_id));
+ CREATE INDEX IF NOT EXISTS ${own}memory_request_record_idx ON ${at}requests(record_id);
+ CREATE TABLE IF NOT EXISTS ${at}identities(digest text PRIMARY KEY);
+ CREATE TABLE IF NOT EXISTS ${at}outbox(tenant_id text NOT NULL,id text PRIMARY KEY,version int NOT NULL,operation text NOT NULL,queued_at timestamptz NOT NULL DEFAULT clock_timestamp());
+ CREATE INDEX IF NOT EXISTS ${own}memory_outbox_idx ON ${at}outbox(tenant_id,queued_at);
+ CREATE TABLE IF NOT EXISTS ${at}quarantine(digest text PRIMARY KEY);`;
 };
 // Legacy IDs were global. Copy only their hashes into a new schema while writers are offline.
 export function agentMemoryQuarantineSql(
   legacy = "agent_memory",
-  schema?: string,
+  schema?: AgentMemoryTables,
 ) {
-  const src = namespaceOf(legacy),
-    dst = namespaceOf(schema);
+  const src = tablesOf(legacy).at,
+    dst = tablesOf(schema ?? "agent_memory_v3").at;
   conflict(src !== dst);
-  return `INSERT INTO ${dst}.quarantine(digest) SELECT encode(sha256(convert_to(request_id,'UTF8')),'hex') FROM ${src}.requests ON CONFLICT DO NOTHING;`;
+  return `INSERT INTO ${dst}quarantine(digest) SELECT encode(sha256(convert_to(request_id,'UTF8')),'hex') FROM ${src}requests ON CONFLICT DO NOTHING;`;
 }
 type Row = { document: StoredAgentMemoryRecord | string };
 const doc = (r: Row) =>
@@ -57,9 +54,9 @@ export const createPostgresAgentMemoryStore = ({
   schema,
 }: {
   client: AgentMemorySqlClient;
-  schema?: string;
+  schema?: AgentMemoryTables;
 }): AgentMemoryStore => {
-  const n = namespaceOf(schema);
+  const { at } = tablesOf(schema ?? "agent_memory_v3");
   const match =
     "tenant_id=$1 AND namespace=$2 AND user_id=$3 AND agent_id=$4 AND run_id=$5";
   const get = async (
@@ -69,33 +66,33 @@ export const createPostgresAgentMemoryStore = ({
   ) =>
     (
       await tx.query<Row>(
-        `SELECT document FROM ${n}.records WHERE ${match} AND memory_key=$6`,
+        `SELECT document FROM ${at}records WHERE ${match} AND memory_key=$6`,
         [...parts(s), key],
       )
     ).rows.map(doc)[0];
   async function lock(tx: AgentMemorySqlTransaction, f: MemoryFence) {
     const row = (
       await tx.query<MemoryFence>(
-        `SELECT tenant_id AS "tenantId",epoch,destination,generation FROM ${n}.policies WHERE tenant_id=$1 FOR UPDATE`,
+        `SELECT tenant_id AS "tenantId",epoch,destination,generation FROM ${at}policies WHERE tenant_id=$1 FOR UPDATE`,
         [f.tenantId],
       )
     ).rows[0];
     conflict(row);
     sameFence(row, f);
   }
-  const queue = `INSERT INTO ${n}.outbox(tenant_id,id,version,operation)`;
+  const queue = `INSERT INTO ${at}outbox(tenant_id,id,version,operation)`;
   const merge = `ON CONFLICT(id) DO UPDATE SET version=excluded.version,operation=excluded.operation,queued_at=clock_timestamp()`;
   return {
     durable: true,
     async fence(tenantId, epoch, destination) {
       text(tenantId);
       await client.query(
-        `INSERT INTO ${n}.policies(tenant_id,epoch,destination) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`,
+        `INSERT INTO ${at}policies(tenant_id,epoch,destination) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`,
         [tenantId, epoch, destination],
       );
       const policy = (
         await client.query<MemoryFence>(
-          `SELECT generation,epoch,destination FROM ${n}.policies WHERE tenant_id=$1`,
+          `SELECT generation,epoch,destination FROM ${at}policies WHERE tenant_id=$1`,
           [tenantId],
         )
       ).rows[0];
@@ -108,7 +105,7 @@ export const createPostgresAgentMemoryStore = ({
     async byId(t, id) {
       return (
         await client.query<Row>(
-          `SELECT document FROM ${n}.records WHERE tenant_id=$1 AND id=$2`,
+          `SELECT document FROM ${at}records WHERE tenant_id=$1 AND id=$2`,
           [t, id],
         )
       ).rows.map(doc)[0];
@@ -116,7 +113,7 @@ export const createPostgresAgentMemoryStore = ({
     async list(s, limit) {
       return (
         await client.query<Row>(
-          `SELECT document FROM ${n}.records WHERE ${match} ORDER BY updated_at DESC,id LIMIT $6`,
+          `SELECT document FROM ${at}records WHERE ${match} ORDER BY updated_at DESC,id LIMIT $6`,
           [...parts(s), limit],
         )
       ).rows.map(doc);
@@ -125,7 +122,7 @@ export const createPostgresAgentMemoryStore = ({
       text(tenantId);
       return (
         await client.query<Row>(
-          `SELECT document FROM ${n}.records WHERE tenant_id=$1 ORDER BY updated_at DESC,id LIMIT $2`,
+          `SELECT document FROM ${at}records WHERE tenant_id=$1 ORDER BY updated_at DESC,id LIMIT $2`,
           [tenantId, limit],
         )
       ).rows.map(doc);
@@ -137,7 +134,7 @@ export const createPostgresAgentMemoryStore = ({
         const t = f.tenantId;
         conflict(
           !(
-            await tx.query(`SELECT 1 FROM ${n}.quarantine WHERE digest=$1`, [
+            await tx.query(`SELECT 1 FROM ${at}quarantine WHERE digest=$1`, [
               request,
             ])
           ).rows.length,
@@ -148,7 +145,7 @@ export const createPostgresAgentMemoryStore = ({
             version: number;
             binding: string;
           }>(
-            `SELECT record_id,version,binding FROM ${n}.requests WHERE tenant_id=$1 AND request_id=$2`,
+            `SELECT record_id,version,binding FROM ${at}requests WHERE tenant_id=$1 AND request_id=$2`,
             [t, request],
           )
         ).rows[0];
@@ -168,31 +165,31 @@ export const createPostgresAgentMemoryStore = ({
           conflict(
             (
               await tx.query(
-                `INSERT INTO ${n}.identities(digest) VALUES($1) ON CONFLICT DO NOTHING RETURNING digest`,
+                `INSERT INTO ${at}identities(digest) VALUES($1) ON CONFLICT DO NOTHING RETURNING digest`,
                 [hash(r.id)],
               )
             ).rows.length,
           );
           await tx.query(
-            `INSERT INTO ${n}.records(id,version,expires_at,document,updated_at,authors,tenant_id,namespace,user_id,agent_id,run_id,memory_key) VALUES($1,$2,$3::text::timestamptz,$4::text::jsonb,$5::text::timestamptz,$6::text::jsonb,$7,$8,$9,$10,$11,$12)`,
+            `INSERT INTO ${at}records(id,version,expires_at,document,updated_at,authors,tenant_id,namespace,user_id,agent_id,run_id,memory_key) VALUES($1,$2,$3::text::timestamptz,$4::text::jsonb,$5::text::timestamptz,$6::text::jsonb,$7,$8,$9,$10,$11,$12)`,
             [...values, ...parts(r.scope), r.key],
           );
         } else {
           conflict(
             (
               await tx.query(
-                `UPDATE ${n}.records SET version=$2,expires_at=$3::text::timestamptz,document=$4::text::jsonb,updated_at=$5::text::timestamptz,authors=authors || $6::text::jsonb WHERE id=$1 AND tenant_id=$7 AND version=$8 RETURNING id`,
+                `UPDATE ${at}records SET version=$2,expires_at=$3::text::timestamptz,document=$4::text::jsonb,updated_at=$5::text::timestamptz,authors=authors || $6::text::jsonb WHERE id=$1 AND tenant_id=$7 AND version=$8 RETURNING id`,
                 [...values, t, input.expectedVersion],
               )
             ).rows.length,
           );
           await tx.query(
-            `UPDATE ${n}.requests SET record_id=NULL,binding=NULL,version=NULL WHERE record_id=$1`,
+            `UPDATE ${at}requests SET record_id=NULL,binding=NULL,version=NULL WHERE record_id=$1`,
             [r.id],
           );
         }
         await tx.query(
-          `INSERT INTO ${n}.requests(tenant_id,request_id,binding,record_id,version) VALUES($1,$2,$3,$4,$5)`,
+          `INSERT INTO ${at}requests(tenant_id,request_id,binding,record_id,version) VALUES($1,$2,$3,$4,$5)`,
           [t, request, binding, r.id, r.version],
         );
         if (f.destination)
@@ -216,13 +213,13 @@ export const createPostgresAgentMemoryStore = ({
             : w.kind === "subject"
               ? ["tenant_id=$1 AND (user_id=$2 OR authors ? $2)", [t, w.userId]]
               : [
-                  `id IN (SELECT id FROM ${n}.records WHERE tenant_id=$1 AND expires_at<=$2::text::timestamptz ORDER BY expires_at,id LIMIT $3)`,
+                  `id IN (SELECT id FROM ${at}records WHERE tenant_id=$1 AND expires_at<=$2::text::timestamptz ORDER BY expires_at,id LIMIT $3)`,
                   [t, w.now, w.limit],
                 ];
         if (w.kind === "key") conflict(w.scope.tenantId === t);
         const result = await tx.query<{ total: number }>(
-          `WITH gone AS (DELETE FROM ${n}.records WHERE ${filter} RETURNING tenant_id,id,version),
- clear AS (UPDATE ${n}.requests SET record_id=NULL,binding=NULL,version=NULL WHERE record_id IN (SELECT id FROM gone))
+          `WITH gone AS (DELETE FROM ${at}records WHERE ${filter} RETURNING tenant_id,id,version),
+ clear AS (UPDATE ${at}requests SET record_id=NULL,binding=NULL,version=NULL WHERE record_id IN (SELECT id FROM gone))
  ${f.destination ? ", cleanup AS (" + queue + " SELECT tenant_id,id,version+1,'remove' FROM gone WHERE true " + merge + ")" : ""}
  SELECT count(*)::int AS total FROM gone`,
           params,
@@ -231,7 +228,7 @@ export const createPostgresAgentMemoryStore = ({
         if (w.kind === "key") conflict(total === 1);
         if (total || w.kind === "subject")
           await tx.query(
-            `UPDATE ${n}.policies SET generation=generation+1 WHERE tenant_id=$1`,
+            `UPDATE ${at}policies SET generation=generation+1 WHERE tenant_id=$1`,
             [t],
           );
         return total;
@@ -239,7 +236,7 @@ export const createPostgresAgentMemoryStore = ({
     async pending(t) {
       return (
         await client.query<{ count: number }>(
-          `SELECT count(*)::int AS count FROM ${n}.outbox WHERE tenant_id=$1`,
+          `SELECT count(*)::int AS count FROM ${at}outbox WHERE tenant_id=$1`,
           [t],
         )
       ).rows[0]!.count;
@@ -247,14 +244,14 @@ export const createPostgresAgentMemoryStore = ({
     async jobs(t, count) {
       return (
         await client.query<AgentMemoryIndexJob>(
-          `SELECT tenant_id AS "tenantId",id,version,operation FROM ${n}.outbox WHERE tenant_id=$1 ORDER BY queued_at,id LIMIT $2`,
+          `SELECT tenant_id AS "tenantId",id,version,operation FROM ${at}outbox WHERE tenant_id=$1 ORDER BY queued_at,id LIMIT $2`,
           [t, count],
         )
       ).rows;
     },
     async finish(j, ok) {
       await client.query(
-        `${ok ? "DELETE FROM " + n + ".outbox" : "UPDATE " + n + ".outbox SET queued_at=clock_timestamp()"} WHERE tenant_id=$1 AND id=$2 AND version=$3`,
+        `${ok ? `DELETE FROM ${at}outbox` : `UPDATE ${at}outbox SET queued_at=clock_timestamp()`} WHERE tenant_id=$1 AND id=$2 AND version=$3`,
         [j.tenantId, j.id, j.version],
       );
     },

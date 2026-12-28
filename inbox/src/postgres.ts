@@ -1,3 +1,4 @@
+import { identifierOf, tablesOf, type AgentInboxTables } from "./tables";
 export type AgentInboxSqlResult<Row> = { rows: Row[] };
 export type AgentInboxSqlTransaction = {
   query<Row = Record<string, unknown>>(
@@ -16,11 +17,6 @@ import type {
   InboxRows,
   InboxTable,
 } from "./types";
-export const namespaceOf = (s = "agent_inbox_v5") => {
-  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(s))
-    throw Error("Invalid inbox namespace");
-  return s;
-};
 const tables = [
   "subscriptions",
   "schedules",
@@ -29,58 +25,59 @@ const tables = [
   "reviews",
   "quarantine",
 ];
-export function agentInboxPostgresSchemaSql(schema?: string) {
-  const n = namespaceOf(schema);
-  return `CREATE SCHEMA IF NOT EXISTS ${n};
- DO $$ BEGIN IF to_regclass('${n}.messages') IS NOT NULL AND to_regclass('${n}.events') IS NULL THEN RAISE EXCEPTION 'Use a fresh Inbox schema'; END IF; END $$;
- CREATE TABLE IF NOT EXISTS ${n}.locks(tenant_id text PRIMARY KEY, generation bigint NOT NULL DEFAULT 0);
- ${tables.map((k) => `CREATE TABLE IF NOT EXISTS ${n}.${k}(tenant_id text NOT NULL,id text NOT NULL,document jsonb NOT NULL,PRIMARY KEY(tenant_id,id));`).join("\n")}
- CREATE INDEX IF NOT EXISTS inbox_message_due ON ${n}.messages(tenant_id,(document->>'status'),(document->>'notBefore'));
- CREATE INDEX IF NOT EXISTS inbox_message_origin ON ${n}.messages(tenant_id,(document->>'origin'),(document->>'subscriptionId'));
- CREATE INDEX IF NOT EXISTS inbox_schedule_due ON ${n}.schedules(tenant_id,(document->>'nextAt'));
- CREATE INDEX IF NOT EXISTS inbox_stream ON ${n}.subscriptions(tenant_id,(document->>'source'),(document->>'stream'));`;
+export const namespaceOf = (value = "agent_inbox_v5") => identifierOf(value);
+export function agentInboxPostgresSchemaSql(schema?: AgentInboxTables) {
+  const { at, create, own } = tablesOf(schema ?? "agent_inbox_v5");
+  return `${create}
+ DO $$ BEGIN IF to_regclass('${at}messages') IS NOT NULL AND to_regclass('${at}events') IS NULL THEN RAISE EXCEPTION 'Use a fresh Inbox schema'; END IF; END $$;
+ CREATE TABLE IF NOT EXISTS ${at}locks(tenant_id text PRIMARY KEY, generation bigint NOT NULL DEFAULT 0);
+ ${tables.map((k) => `CREATE TABLE IF NOT EXISTS ${at}${k}(tenant_id text NOT NULL,id text NOT NULL,document jsonb NOT NULL,PRIMARY KEY(tenant_id,id));`).join("\n")}
+ CREATE INDEX IF NOT EXISTS ${own}inbox_message_due ON ${at}messages(tenant_id,(document->>'status'),(document->>'notBefore'));
+ CREATE INDEX IF NOT EXISTS ${own}inbox_message_origin ON ${at}messages(tenant_id,(document->>'origin'),(document->>'subscriptionId'));
+ CREATE INDEX IF NOT EXISTS ${own}inbox_schedule_due ON ${at}schedules(tenant_id,(document->>'nextAt'));
+ CREATE INDEX IF NOT EXISTS ${own}inbox_stream ON ${at}subscriptions(tenant_id,(document->>'source'),(document->>'stream'));`;
 }
 // Old events lacked a verified stream. Block all streams for that tenant/source/ID.
 export function agentInboxQuarantineSql(
   legacy = "agent_inbox",
-  schema?: string,
+  schema?: AgentInboxTables,
 ) {
-  const src = namespaceOf(legacy),
-    dst = namespaceOf(schema);
-  if (src === dst) throw Error("Separate schemas required");
-  return `WITH copied AS (INSERT INTO ${dst}.quarantine(tenant_id,id,document)
+  const src = tablesOf(legacy),
+    dst = tablesOf(schema ?? "agent_inbox_v5");
+  if (src.at === dst.at) throw Error("Separate schemas required");
+  return `WITH copied AS (INSERT INTO ${dst.at}quarantine(tenant_id,id,document)
  SELECT tenant,id,jsonb_build_object('id',id) FROM
  (SELECT NULLIF(document->'target'->>'tenantId','') AS tenant,
  encode(sha256(convert_to(source,'UTF8')),'hex')||encode(sha256(convert_to(source_event_id,'UTF8')),'hex') AS id
- FROM ${src}.messages) legacy ON CONFLICT DO NOTHING RETURNING id)
- INSERT INTO ${dst}.quarantine(tenant_id,id,document) VALUES ('','${src}','{"reviewed":true}') ON CONFLICT DO NOTHING;`;
+ FROM ${src.at}messages) legacy ON CONFLICT DO NOTHING RETURNING id)
+ INSERT INTO ${dst.at}quarantine(tenant_id,id,document) VALUES ('','${src.schema}','{"reviewed":true}') ON CONFLICT DO NOTHING;`;
 }
 export function createPostgresAgentInboxStore({
   client,
   schema,
 }: {
   client: AgentInboxSqlClient;
-  schema?: string;
+  schema?: AgentInboxTables;
 }): AgentInboxStore {
-  const ns = namespaceOf(schema);
+  const { at } = tablesOf(schema ?? "agent_inbox_v5");
   function table(k: InboxTable) {
     if (!tables.includes(k)) throw Error("Invalid table");
-    return ns + "." + k;
+    return at + k;
   }
   return {
     durable: true,
     transaction: (tenant, work) =>
       client.transaction(async (tx) => {
-        if (ns === "agent_inbox_v5") {
+        if (at === "agent_inbox_v5.") {
           const pending = await tx.query(
-            `SELECT 1 WHERE to_regclass('agent_inbox.messages') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${ns}.quarantine WHERE tenant_id='' AND id='agent_inbox')`,
+            `SELECT 1 WHERE to_regclass('agent_inbox.messages') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${at}quarantine WHERE tenant_id='' AND id='agent_inbox')`,
           );
           if (pending.rows.length)
             throw Error("Inbox requires offline quarantine");
         }
         // Serialize only the short state transitions. No codec, policy or handler calls under this lock.
         await tx.query(
-          `INSERT INTO ${ns}.locks AS l (tenant_id) VALUES ($1) ON CONFLICT(tenant_id) DO UPDATE SET generation=l.generation+1`,
+          `INSERT INTO ${at}locks AS l (tenant_id) VALUES ($1) ON CONFLICT(tenant_id) DO UPDATE SET generation=l.generation+1`,
           [tenant],
         );
         async function select<K extends InboxTable>(

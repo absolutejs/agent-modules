@@ -1,3 +1,4 @@
+import type { AgentReputationTables } from "./tables";
 import { sql } from "drizzle-orm";
 import {
   customType,
@@ -75,4 +76,6 @@ export const createDrizzleAgentReputationStore = <
   DB extends AnyPgDatabase,
 >(options: {
   db: DB;
-}): AgentReputationStore => evidenceStore(bridge(options.db));
+  /** Where the evidence is, when not `public.agent_reputation_evidence_v5`. */
+  schema?: AgentReputationTables;
+}): AgentReputationStore => evidenceStore(bridge(options.db), options.schema);

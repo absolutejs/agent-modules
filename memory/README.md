@@ -120,3 +120,18 @@ const checker = createHealthChecker({
 does not count. Messages carry method names and counts only, never a scope, key
 or value. Options: `windowMs` (15 min), `failAfter` (3), `graceMs` (2 min),
 `exclude`, `describe`, `group`.
+
+## Apps that may not create schemas
+
+On a shared database an app usually owns one schema and may not make more. Pass
+a prefix instead of a schema name, to the SQL and to every store:
+
+```ts
+const tables = { prefix: "memory" };
+
+agentMemoryPostgresSchemaSql(tables);
+// and `schema: tables` when you create a store
+```
+
+The tables are then made in the connection's own schema, as `memory_…`. A prefix
+is at most 16 lowercase letters, digits and underscores.

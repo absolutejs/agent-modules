@@ -8,3 +8,4 @@ export * from "./registry";
 export * from "./registry-http";
 export * from "./postgres";
 export * from "./client";
+export type { AgentDiscoveryTables } from "./tables";

@@ -1,3 +1,4 @@
+import { tablesOf, type AgentRuntimeTables } from "./tables";
 import { addUsage, budgetExceeded } from "./budget";
 import { and, desc, eq, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import {
@@ -5,6 +6,7 @@ import {
   index,
   integer,
   pgSchema,
+  pgTable,
   primaryKey,
   text,
   timestamp,
@@ -23,16 +25,13 @@ const portableJsonb = customType<{ data: unknown; driverData: unknown }>({
 const encodedJsonb = <Value>(value: Value) =>
   sql<Value>`${JSON.stringify(value)}::text::jsonb`;
 
-const namespaceOf = (value: string) => {
-  if (!/^[a-z_][a-z0-9_]*$/i.test(value))
-    throw new Error("Invalid SQL namespace");
-  return value;
-};
-
-export const agentRuntimeDrizzleSchema = (namespace = "agent_runtime") => {
-  const schema = pgSchema(namespaceOf(namespace));
-  const runs = schema.table(
-    "runs",
+export const agentRuntimeDrizzleSchema = (
+  namespace: AgentRuntimeTables = "agent_runtime",
+) => {
+  const { own, schema } = tablesOf(namespace);
+  const table = (schema ? pgSchema(schema).table : pgTable) as typeof pgTable;
+  const runs = table(
+    `${own}runs`,
     {
       cancel_requested_at: timestamp({ mode: "date", withTimezone: true }),
       created_at: timestamp({ mode: "date", withTimezone: true }).notNull(),
@@ -46,21 +45,21 @@ export const agentRuntimeDrizzleSchema = (namespace = "agent_runtime") => {
       wake_at: timestamp({ mode: "date", withTimezone: true }),
     },
     (table) => [
-      index("agent_runs_due_idx").on(
+      index(`${own}agent_runs_due_idx`).on(
         table.status,
         table.wake_at,
         table.lease_expires_at,
         table.created_at,
       ),
-      index("agent_runs_actor_idx").on(
+      index(`${own}agent_runs_actor_idx`).on(
         sql`((${table.document}->'actor'->>'tenantId'))`,
         sql`((${table.document}->'actor'->>'userId'))`,
         table.created_at.desc(),
       ),
     ],
   );
-  const steps = schema.table(
-    "steps",
+  const steps = table(
+    `${own}steps`,
     {
       created_at: timestamp({ mode: "date", withTimezone: true }).notNull(),
       document: portableJsonb().$type<AgentStep>().notNull(),
@@ -74,7 +73,7 @@ export const agentRuntimeDrizzleSchema = (namespace = "agent_runtime") => {
     },
     (table) => [
       primaryKey({ columns: [table.run_id, table.sequence] }),
-      uniqueIndex("agent_steps_idempotency_idx")
+      uniqueIndex(`${own}agent_steps_idempotency_idx`)
         .on(table.run_id, table.idempotency_key, table.kind)
         .where(isNotNull(table.idempotency_key)),
     ],
@@ -85,7 +84,7 @@ export const agentRuntimeDrizzleSchema = (namespace = "agent_runtime") => {
 
 export const createDrizzleAgentRuntimeStore = <DB extends AnyPgDatabase>(
   db: DB,
-  options: { namespace?: string } = {},
+  options: { namespace?: AgentRuntimeTables } = {},
 ): AgentRuntimeStore => {
   const { runs, steps } = agentRuntimeDrizzleSchema(options.namespace);
   const update = async (database: AnyPgDatabase, run: AgentRun) =>

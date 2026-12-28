@@ -1,4 +1,3 @@
-import { schemaIdentifier } from "./schemaIdentifier";
 import { defineImplementation, defineManifest } from "@absolutejs/manifest";
 import { Type } from "typebox";
 
@@ -95,14 +94,15 @@ export const manifest = defineManifest<Record<string, never>>()({
         ],
         services: [
           {
-            description: "Scoped agent reputation evidence ledger",
+            description:
+              'Scoped evidence, in the table agentReputationPostgresSchemaSql({ prefix: "reputation" }) makes',
             id: "postgres",
           },
         ],
       },
       title: "Drizzle Postgres (production, including Neon)",
       wiring: {
-        code: "createDrizzleAgentReputationStore({ db })",
+        code: 'createDrizzleAgentReputationStore({ db, schema: { prefix: "reputation" } })',
         imports: [
           {
             from: "@absolutejs/agent-reputation/drizzle",
@@ -124,21 +124,13 @@ export const manifest = defineManifest<Record<string, never>>()({
         services: [
           {
             id: "postgres",
-            description: "Scoped evidence in the direct PostgreSQL schema",
+            description:
+              'Scoped evidence, in the table agentReputationPostgresSchemaSql({ prefix: "reputation" }) makes',
           },
         ],
       },
-      settings: Type.Object({
-        schema: Type.Optional(
-          Type.String({
-            pattern: schemaIdentifier.source,
-            default: "agent_reputation",
-            description: "Schema created by agentReputationPostgresSchemaSql",
-          }),
-        ),
-      }),
       wiring: {
-        code: "createPostgresAgentReputationStore({ client, ...${settings} })",
+        code: 'createPostgresAgentReputationStore({ client, schema: { prefix: "reputation" } })',
         imports: [
           {
             from: "@absolutejs/agent-reputation",

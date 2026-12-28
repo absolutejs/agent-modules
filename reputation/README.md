@@ -27,3 +27,18 @@ const gate = createReputationGate({
 Import the Drizzle store from @absolutejs/agent-reputation/drizzle. Bind host checks to every supplied field and current revocation state. Keep direct store access private. record returns false on exact replay and rejects changed claims or duplicate events or receipts. dispute, revoke and restore take an evidence ID and an operator review. Each assessment rechecks active claims and uses a neutral prior, time decay and per-issuer caps. A verifier outage should throw. The service rejects more than 10,000 matching observations. Use memory only in tests.
 
 Pass gate as reputation to the installed Execution handler. An optional exceptions policy must supply maxDurationMs, lookup and verify. Independently verify the adapter is newly registered, the exact request, operator, reason, evidence and validity interval, and check revocation. Exceptions apply only with zero observations. Credentials are portable snapshots for display. Validate their issuer and intended target independently. Never grant dispatch permission from a snapshot or score.
+
+## Apps that may not create schemas
+
+On a shared database an app usually owns one schema and may not make more. Pass
+a prefix instead of a schema name, to the SQL and to every store:
+
+```ts
+const tables = { prefix: "reputation" };
+
+agentReputationPostgresSchemaSql(tables);
+// and `schema: tables` when you create a store
+```
+
+The tables are then made in the connection's own schema, as `reputation_…`. A prefix
+is at most 16 lowercase letters, digits and underscores.
