@@ -1,4 +1,4 @@
-import { schemaIdentifier } from "./schemaIdentifier";
+import { tablesOf, type AgentReputationTables } from "./tables";
 import type {
   AgentReputationStore,
   StoredAgentReputationEvidence,
@@ -11,22 +11,16 @@ export type AgentReputationSqlClient = {
   ) => Promise<{ rows: Row[] }>;
 };
 
-const identifier = (value: string) => {
-  if (!schemaIdentifier.test(value) || value.length > 63)
-    throw new Error("Invalid PostgreSQL schema");
-  return `"${value}"`;
-};
-
-const table = (schema?: string) =>
+const table = (schema?: AgentReputationTables) =>
   schema === undefined
     ? '"public".agent_reputation_evidence_v5'
-    : identifier(schema) + ".evidence_v5";
-export function agentReputationPostgresSchemaSql(schema = "agent_reputation") {
-  return (
-    "CREATE SCHEMA IF NOT EXISTS " + identifier(schema) + ";" + tableSql(schema)
-  );
+    : tablesOf(schema).at + "evidence_v5";
+export function agentReputationPostgresSchemaSql(
+  schema: AgentReputationTables = "agent_reputation",
+) {
+  return tablesOf(schema).create + tableSql(schema);
 }
-function tableSql(schema?: string) {
+function tableSql(schema?: AgentReputationTables) {
   return (
     "CREATE TABLE IF NOT EXISTS " +
     table(schema) +
@@ -36,13 +30,13 @@ function tableSql(schema?: string) {
 export const agentReputationDrizzleSchemaSql = () => tableSql();
 export function createPostgresAgentReputationStore(options: {
   client: AgentReputationSqlClient;
-  schema?: string;
+  schema?: AgentReputationTables;
 }) {
   return evidenceStore(options.client, options.schema ?? "agent_reputation");
 }
 export function evidenceStore(
   client: AgentReputationSqlClient,
-  schema?: string,
+  schema?: AgentReputationTables,
 ): AgentReputationStore {
   const t = table(schema);
   const read = async (where: string, args: unknown[]) =>

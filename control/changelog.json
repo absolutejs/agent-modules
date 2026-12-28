@@ -5,6 +5,29 @@
 		{
 			"changes": [
 				{
+					"kind": "added",
+					"summary": "Tables can live under a prefix in the connection's own schema, for an app that may not create schemas",
+					"symbols": [
+						"AgentControlTables"
+					]
+				},
+				{
+					"kind": "changed",
+					"summary": "Take { prefix } as well as a schema name; nothing changes for current callers",
+					"symbols": [
+						"agentControlDrizzleSchema",
+						"createDrizzleOperationStore",
+						"agentControlPostgresSchemaSql",
+						"createPostgresOperationStore"
+					]
+				}
+			],
+			"date": "2026-12-28",
+			"version": "0.8.2"
+		},
+		{
+			"changes": [
+				{
 					"kind": "fixed",
 					"summary": "Test compatibility with the Agency 0.9 agent stack."
 				}

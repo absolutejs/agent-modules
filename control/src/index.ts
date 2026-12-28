@@ -1,3 +1,4 @@
+import { tablesOf, type AgentControlTables } from "./tables";
 import {
   valid,
   mutate,
@@ -11,6 +12,7 @@ import {
   bigint,
   customType,
   pgSchema,
+  pgTable,
   text,
   type PgAsyncDatabase,
 } from "drizzle-orm/pg-core";
@@ -74,14 +76,12 @@ const portableJsonb = customType<{ data: unknown; driverData: unknown }>({
 });
 const encodedJsonb = <Value>(value: Value) =>
   sql<Value>`${JSON.stringify(value)}::text::jsonb`;
-const nsOf = (value: string) => {
-  if (!/^[a-z_][a-z0-9_]*$/.test(value))
-    throw new Error("Control namespace must be a simple identifier");
-  return value;
-};
-export const agentControlDrizzleSchema = (namespace = "agent_control") => {
-  const schema = pgSchema(nsOf(namespace));
-  const operations = schema.table("operations", {
+export const agentControlDrizzleSchema = (
+  namespace: AgentControlTables = "agent_control",
+) => {
+  const { own, schema } = tablesOf(namespace);
+  const table = (schema ? pgSchema(schema).table : pgTable) as typeof pgTable;
+  const operations = table(`${own}operations`, {
     digest: text().notNull(),
     lease_until: bigint({ mode: "number" }).notNull(),
     operation_key: text().primaryKey(),
@@ -91,7 +91,7 @@ export const agentControlDrizzleSchema = (namespace = "agent_control") => {
 };
 export const createDrizzleOperationStore = <DB extends AnyPgDatabase>(
   db: DB,
-  options: { namespace?: string } = {},
+  options: { namespace?: AgentControlTables } = {},
 ): OperationStore => {
   const { operations } = agentControlDrizzleSchema(options.namespace);
   return {
@@ -221,29 +221,31 @@ export type ControlSqlClient = {
     values?: readonly unknown[],
   ) => Promise<ControlSqlResult<Row>>;
 };
-export const agentControlPostgresSchemaSql = (namespace = "agent_control") => {
-  const ns = nsOf(namespace);
-  return `CREATE SCHEMA IF NOT EXISTS ${ns}; CREATE TABLE IF NOT EXISTS ${ns}.operations (operation_key text PRIMARY KEY, digest text NOT NULL, lease_until bigint NOT NULL, response jsonb);`;
+export const agentControlPostgresSchemaSql = (
+  namespace: AgentControlTables = "agent_control",
+) => {
+  const { at, create } = tablesOf(namespace);
+  return `${create} CREATE TABLE IF NOT EXISTS ${at}operations (operation_key text PRIMARY KEY, digest text NOT NULL, lease_until bigint NOT NULL, response jsonb);`;
 };
 export const createPostgresOperationStore = ({
   client,
   namespace = "agent_control",
 }: {
   client: ControlSqlClient;
-  namespace?: string;
+  namespace?: AgentControlTables;
 }): OperationStore => {
-  const ns = nsOf(namespace);
+  const { at } = tablesOf(namespace);
   return {
     claim: async (key, digest, now, leaseMs) => {
       const result = await client.query<{ digest: string; response: unknown }>(
-        `INSERT INTO ${ns}.operations (operation_key,digest,lease_until) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING digest,response`,
+        `INSERT INTO ${at}operations (operation_key,digest,lease_until) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING digest,response`,
         [key, digest, now + leaseMs],
       );
       const row = result.rows[0];
       if (!row) {
         const existing = (
           await client.query<{ digest: string; response: unknown }>(
-            `SELECT digest,response FROM ${ns}.operations WHERE operation_key=$1`,
+            `SELECT digest,response FROM ${at}operations WHERE operation_key=$1`,
             [key],
           )
         ).rows[0];
@@ -261,9 +263,10 @@ export const createPostgresOperationStore = ({
     complete: async (key, digest, response) =>
       (
         await client.query(
-          `UPDATE ${ns}.operations SET response=$3::jsonb WHERE operation_key=$1 AND digest=$2 AND response IS NULL RETURNING operation_key`,
+          `UPDATE ${at}operations SET response=$3::jsonb WHERE operation_key=$1 AND digest=$2 AND response IS NULL RETURNING operation_key`,
           [key, digest, JSON.stringify(response)],
         )
       ).rows.length === 1,
   };
 };
+export type { AgentControlTables } from "./tables";

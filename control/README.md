@@ -99,3 +99,18 @@ step and verified result, and reconcile Execution and Billing before reporting
 resolution. Use pending while cancellation is outstanding. The console accepts
 confirmed_succeeded, confirmed_not_applied, confirmed_compensated and
 confirmed_not_compensated. Forward the provided key to downstream systems.
+
+## Apps that may not create schemas
+
+On a shared database an app usually owns one schema and may not make more. Pass
+a prefix instead of a schema name, to the SQL and to every store:
+
+```ts
+const tables = { prefix: "control" };
+
+agentControlPostgresSchemaSql(tables);
+// and `namespace: tables` when you create a store
+```
+
+The tables are then made in the connection's own schema, as `control_…`. A prefix
+is at most 16 lowercase letters, digits and underscores.

@@ -61,3 +61,18 @@ const checker = createHealthChecker({
 names, methods and counts only, never a tenant, event or payload. Options:
 `windowMs` (15 min), `failAfter` (3), `graceMs` (2 min), `exclude`, `describe`,
 `group`.
+
+## Apps that may not create schemas
+
+On a shared database an app usually owns one schema and may not make more. Pass
+a prefix instead of a schema name, to the SQL and to every store:
+
+```ts
+const tables = { prefix: "inbox" };
+
+agentInboxPostgresSchemaSql(tables);
+// and `schema: tables` when you create a store
+```
+
+The tables are then made in the connection's own schema, as `inbox_…`. A prefix
+is at most 16 lowercase letters, digits and underscores.
