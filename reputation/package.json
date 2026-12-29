@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/agent-reputation",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Evidence-based scoped AI agent reputation with W3C Verifiable Credentials 2.0 adapters.",
   "type": "module",
   "license": "BUSL-1.1",
@@ -36,14 +36,16 @@
       "types": "./dist/manifest.d.ts",
       "import": "./dist/manifest.js"
     },
-    "./manifest.json": "./dist/manifest.json"
+    "./manifest.json": "./dist/manifest.json",
+    "./diagnostics": "./diagnostics.mjs"
   },
   "files": [
     "CHANGELOG.md",
     "LICENSE",
     "README.md",
     "changelog.json",
-    "dist"
+    "dist",
+    "diagnostics.mjs"
   ],
   "absolutejs": {
     "manifestContract": 2,
@@ -90,7 +92,9 @@
           "allowUnverified"
         ]
       }
-    }
+    },
+    "doctorContract": 1,
+    "doctorHostChecks": true
   },
   "scripts": {
     "format": "prettier --write \"./**/*.{ts,json,md,yml}\"",
